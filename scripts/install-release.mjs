@@ -631,16 +631,19 @@ async function installationRoute(context, release, custody, expectedMismatch = n
 }
 
 async function releaseContext(release) {
+  // The Browser's own folder in ~/.arbol/apps/ and everything below it are
+  // private; ~/.arbol/bin/ holds every Sylvan Stack command and only needs
+  // safe ancestry (ARC-5.12, ARC-5.14).
   const { homedir: home } = userInfo(), supportParts = installation.stableUses.slice(0, -1);
-  const privateFrom = supportParts.length - 1;
+  const privateFrom = installation.application.length - 1;
   const support = await safeDirectories(home, supportParts, privateFrom);
   const uses = await safeDirectories(home, installation.stableUses, privateFrom);
-  const bin = await safeDirectories(home, [...installation.stableBuilds.slice(0, 2), 'bin'], 1);
+  const bin = await safeDirectories(home, [...installation.application, 'bin'], privateFrom);
   const executable = join(bin, 'arbol-browser');
-  const alias = join(await safeDirectories(home, ['.local', 'bin'], 2), 'arbol-browser');
+  const alias = join(await safeDirectories(home, installation.commands, installation.commands.length), 'arbol-browser');
   const images = await safeDirectories(home, [...supportParts, 'images'], privateFrom);
   const receipts = await safeDirectories(home, [...supportParts, 'releases'], privateFrom);
-  const mount = await safeDirectories(home, [...installation.stableBuilds, release.build, 'app'], 1);
+  const mount = await safeDirectories(home, [...installation.stableBuilds, release.build, 'app'], privateFrom);
   return { home, support, uses, executable, alias, images, receipts, mount,
     image: join(images, `${release.build}.dmg`), selectionPath: join(support, 'selected.json'),
     runtime: join(home, installation.root, 'runtime'), state: join(home, installation.root, installation.browser),
