@@ -1,6 +1,6 @@
 import { isAbsolute, resolve, dirname, basename, join, sep } from 'node:path';
 import { userInfo } from 'node:os';
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, type Stats } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync, type Stats } from 'node:fs';
 import { validator } from '../contracts/schema.js';
 import { unavailable } from '../contracts/errors.js';
 import { parseStrictJson } from '../profiles/strict-json.js';
@@ -17,6 +17,8 @@ export function relocatedBuild(build: string, recordedRoot: string):
   const home = userInfo().homedir, from = `${home}/.local/lib/sylvan-stack/arbol-browser`;
   const to = join(home, ...installation.application), applications = `${home}/Applications/Arbol Browser`;
   if (!validator('browser.Build')(build) || recordedRoot !== `${applications}/.mounted/arbol-browser/${build}`) return undefined;
+  // The account home must be canonical, as native physicalAccountHome requires.
+  try { if (!isAbsolute(home) || realpathSync(home) !== home) return undefined; } catch { return undefined; }
   const owned = (stat: Stats, mode: number) => stat.uid === process.geteuid?.() && (stat.mode & 0o7777) === mode;
   const shape = (value: unknown, names: string[]): value is Record<string, any> => !!value && typeof value === 'object' &&
     !Array.isArray(value) && Object.keys(value).sort().join(',') === [...names].sort().join(',');
