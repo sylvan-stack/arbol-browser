@@ -152,6 +152,62 @@ inline bool signedIdentity(const std::string& path, NSString* identifier, bool n
   return valid;
 }
 inline constexpr int cliBuildDescriptor = 10, cliCapsuleDescriptor = 11;
+inline NSDictionary* qualificationObject(const std::string& raw, size_t maximum);
+// ARC-5.15: Builds signed before ARC-5.12 recorded the retired places in their
+// signed policy and in digest-bound exit history, which must stay as written.
+// Only while the installer's relocation record proves that the retired support
+// folder is the installed one, renamed, does a recorded retired Build root name
+// the moved installed layout. Every other path returns false without any
+// filesystem access. The same rule as relocatedBuild in selection.ts.
+struct RelocatedBuild { std::string retiredGuard, buildRoot, guard; };
+inline bool relocatedBuild(id build, id recordedRoot, RelocatedBuild& out) {
+  NSString* home = physicalAccountHome();
+  if (!home || !pattern(build,@"^[1-9a-f][0-9a-f]{0,15}$") || ![recordedRoot isKindOfClass:NSString.class]) return false;
+  NSString* from = [home stringByAppendingString:@"/.local/lib/sylvan-stack/arbol-browser"];
+  NSString* applications = [home stringByAppendingString:@"/Applications/Arbol Browser"];
+  NSString* to = [home stringByAppendingPathComponent:@ARBOL_INSTALLATION_APPLICATION];
+  if (![recordedRoot isEqual:[NSString stringWithFormat:@"%@/.mounted/arbol-browser/%@",applications,build]]) return false;
+  const std::string record = std::string(to.fileSystemRepresentation) + "/relocation.json";
+  std::string raw; struct stat held{}, named{}, support{}, receipt{};
+  int fd = open(record.c_str(),O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
+  if (fd < 0) return false;
+  bool read = !fstat(fd,&held) && !lstat(record.c_str(),&named) && S_ISREG(held.st_mode) && held.st_uid == geteuid() &&
+    (held.st_mode & 07777) == 0600 && held.st_nlink == 1 && held.st_size >= 2 && held.st_size <= 16384 &&
+    held.st_dev == named.st_dev && held.st_ino == named.st_ino;
+  if (read) { raw.resize((size_t)held.st_size); read = pread(fd,raw.data(),raw.size(),0) == (ssize_t)raw.size(); }
+  close(fd);
+  NSDictionary* r = read ? qualificationObject(raw,16384) : nil;
+  NSDictionary* was = r[@"from"], *identity = was[@"identity"], *predecessor = r[@"predecessor"];
+  NSDictionary* selection = predecessor[@"selection"], *release = predecessor[@"receipt"];
+  NSString* selected = selection[@"build"];
+  uint64_t format = 0, kind = 0, uid = 0, mode = 0;
+  auto digestText = [](id value) { return pattern(value,@"^[0-9a-f]{64}$"); };
+  if (!keys(r,@[@"format",@"kind",@"from",@"to",@"predecessor"]) || !uintNumber(r[@"format"],format) || format != 1 ||
+      ![r[@"kind"] isEqual:@"browser-installation-relocation"] || !keys(r[@"to"],@[@"support"]) || ![r[@"to"][@"support"] isEqual:to] ||
+      !keys(was,@[@"support",@"identity",@"buildRoot",@"executable",@"alias",@"applications"]) || ![was[@"support"] isEqual:from] ||
+      ![was[@"executable"] isEqual:[applications stringByAppendingString:@"/bin/arbol-browser"]] ||
+      ![was[@"alias"] isEqual:[home stringByAppendingString:@"/.local/bin/arbol-browser"]] || ![was[@"applications"] isEqual:applications] ||
+      !keys(predecessor,@[@"selection",@"receipt",@"receiptSha256",@"profileFormat"]) ||
+      !uintNumber(predecessor[@"profileFormat"],kind) || (kind != 1 && kind != 2) || !digestText(predecessor[@"receiptSha256"]) ||
+      !keys(selection,@[@"format",@"build",@"imageSha256"]) || !uintNumber(selection[@"format"],format) || format != 1 ||
+      !pattern(selected,@"^[1-9a-f][0-9a-f]{0,15}$") ||
+      ![was[@"buildRoot"] isEqual:[@"Applications/Arbol Browser/.mounted/arbol-browser/" stringByAppendingString:selected]] ||
+      ![release isKindOfClass:NSDictionary.class] || ![release[@"build"] isEqual:selected] ||
+      ![release[@"imageSha256"] isEqual:selection[@"imageSha256"]] || !digestText(release[@"launcherSha256"]) ||
+      !keys(identity,@[@"device",@"inode",@"uid",@"mode"]) || !uintNumber(identity[@"uid"],uid) || !uintNumber(identity[@"mode"],mode) ||
+      lstat(to.fileSystemRepresentation,&support) || !S_ISDIR(support.st_mode) || support.st_uid != geteuid() ||
+      (support.st_mode & 07777) != 0700 || uid != support.st_uid || mode != (support.st_mode & 07777) ||
+      ![identity[@"device"] isEqual:[NSString stringWithFormat:@"%llu",(unsigned long long)support.st_dev]] ||
+      ![identity[@"inode"] isEqual:[NSString stringWithFormat:@"%llu",(unsigned long long)support.st_ino]]) return false;
+  // Only a Build the moved installation holds a release receipt for.
+  const std::string moved = to.fileSystemRepresentation, number = [build UTF8String];
+  if (lstat((moved + "/releases/" + number + ".json").c_str(),&receipt) || !S_ISREG(receipt.st_mode) ||
+      receipt.st_uid != geteuid() || (receipt.st_mode & 07777) != 0600 || receipt.st_nlink != 1) return false;
+  out.retiredGuard = std::string(from.fileSystemRepresentation) + "/uses/" + number;
+  out.buildRoot = std::string([home stringByAppendingPathComponent:@ARBOL_INSTALLATION_STABLE_BUILDS].fileSystemRepresentation) + "/" + number;
+  out.guard = std::string([home stringByAppendingPathComponent:@ARBOL_INSTALLATION_STABLE_USES].fileSystemRepresentation) + "/" + number;
+  return true;
+}
 inline bool packagedLayout(const std::string& bundle, PackagedLayout& out) {
   NSString* app = [NSString stringWithUTF8String:bundle.c_str()];
   if (!path(app) || ![app.lastPathComponent isEqual:@"ArbolBrowser.app"]) return false;
@@ -190,8 +246,12 @@ inline NSString* policyStateRoot(NSDictionary* policy, const PackagedLayout& lay
   NSString* home = physicalAccountHome();
   NSString* buildPath = [@ARBOL_INSTALLATION_STABLE_BUILDS stringByAppendingPathComponent:build];
   NSString* state = [@ARBOL_INSTALLATION_ROOT stringByAppendingPathComponent:@ARBOL_INSTALLATION_BROWSER];
+  // Builds signed before ARC-5.12 name the retired root (relocatedBuild).
+  RelocatedBuild moved; id signedRoot = policy[@"buildRoot"];
+  const bool relocated = home && path(signedRoot) && ![signedRoot hasPrefix:@"/"] &&
+    relocatedBuild(build,[NSString stringWithFormat:@"%@/%@",home,signedRoot],moved) && moved.buildRoot == layout.buildRoot;
   if (!home || ![policy[@"purpose"] isEqual:@"production"] ||
-      ![policy[@"buildRoot"] isEqual:buildPath] || ![policy[@"stateRoot"] isEqual:state] ||
+      (![signedRoot isEqual:buildPath] && !relocated) || ![policy[@"stateRoot"] isEqual:state] ||
       ![[home stringByAppendingPathComponent:buildPath] isEqual:[NSString stringWithUTF8String:layout.buildRoot.c_str()]])
     return nil;
   return [home stringByAppendingPathComponent:state];
@@ -199,17 +259,28 @@ inline NSString* policyStateRoot(NSDictionary* policy, const PackagedLayout& lay
 inline bool claimedLayout(NSDictionary* attempt, PackagedLayout& out) {
   NSDictionary* starter = attempt[@"starter"];
   if (!process(starter)) return false;
-  std::string executable = [starter[@"executable"] UTF8String];
+  // A relocated record keeps its retired strings; the layout is the moved one.
+  RelocatedBuild found; id recordedRoot = attempt[@"buildRoot"];
+  const bool moved = relocatedBuild(attempt[@"build"],recordedRoot,found) && [attempt[@"buildGuard"] isEqual:
+    [NSString stringWithUTF8String:found.retiredGuard.c_str()]];
+  const std::string retired = moved ? std::string([recordedRoot UTF8String]) + "/" : std::string();
+  auto place = [&](NSString* value) {
+    std::string recorded = value.UTF8String;
+    return moved && !recorded.compare(0,retired.size(),retired) ? found.buildRoot + recorded.substr(retired.size()-1) : recorded;
+  };
+  std::string executable = place(starter[@"executable"]);
   const std::string suffix = "/Contents/Resources/browser/runtime/Electron.app/Contents/MacOS/Electron";
   if (executable.size() <= suffix.size() || executable.compare(executable.size()-suffix.size(),suffix.size(),suffix) ||
       !packagedLayout(executable.substr(0,executable.size()-suffix.size()),out) || executable != out.engine ||
       ![attempt[@"build"] isEqual:[NSString stringWithUTF8String:out.build.c_str()]] ||
-      ![attempt[@"buildRoot"] isEqual:[NSString stringWithUTF8String:out.buildRoot.c_str()]] ||
-      ![attempt[@"buildGuard"] isEqual:[NSString stringWithUTF8String:out.guard.c_str()]]) return false;
+      ![(moved ? [NSString stringWithUTF8String:found.buildRoot.c_str()] : recordedRoot)
+        isEqual:[NSString stringWithUTF8String:out.buildRoot.c_str()]] ||
+      ![(moved ? [NSString stringWithUTF8String:found.guard.c_str()] : attempt[@"buildGuard"])
+        isEqual:[NSString stringWithUTF8String:out.guard.c_str()]]) return false;
   for (NSString* key in @[@"bootstrap",@"engine"]) {
     id actor = attempt[key]; if (actor == NSNull.null) continue;
     const std::string& expected = [key isEqual:@"bootstrap"] ? out.bootstrap : out.engine;
-    if (!process(actor) || ![actor[@"executable"] isEqual:[NSString stringWithUTF8String:expected.c_str()]]) return false;
+    if (!process(actor) || place(actor[@"executable"]) != expected) return false;
   }
   return true;
 }

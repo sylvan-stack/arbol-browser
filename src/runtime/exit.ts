@@ -20,7 +20,7 @@ import { assertPlatform, assertExitInspectionReceipt, assertSharedFamilyExitRece
   type PriorMarkerExpectation, type SharedFamilyExitReceipt, type SharedMutationBaseline } from './platform.js';
 import { withLaunchAttempt, type LaunchAttempt } from './process.js';
 import { now, assertTime, runtimeLocation, type RuntimeRecord } from './instance.js';
-import { buildLocation, claimedLayout, selectedLayout, type BuildSelection, type PackagedLayout } from './selection.js';
+import { buildLocation, claimedLayout, relocatedBuild, selectedLayout, type BuildSelection, type PackagedLayout } from './selection.js';
 import type { HostPreviousExit } from './host-entry.js';
 import type { ExitAuthority } from './lifecycle.js';
 import type { EngineExitEvidence } from '../profiles/compatibility.js';
@@ -65,7 +65,8 @@ export function closedCandidate(value: unknown, profile: {
   if (!attempt || typeof attempt !== 'object' || attempt.format !== 1 || attempt.phase !== 'closed' ||
       attempt.profile !== profile.paths.root || attempt.profileInstance !== profile.record.instance || attempt.profilePathHash !== hash ||
       typeof attempt.buildRoot !== 'string' || typeof attempt.buildGuard !== 'string' ||
-      attempt.buildGuard !== buildLocation(attempt.build, attempt.buildRoot)?.guard ||
+      (attempt.buildGuard !== buildLocation(attempt.build, attempt.buildRoot)?.guard &&
+        attempt.buildGuard !== relocatedBuild(attempt.build, attempt.buildRoot)?.retiredGuard) ||
       !/^req_[A-Za-z0-9_-]{22}$/.test(attempt.request) || !attempt.terminal ||
       ![attempt.sourceDigest, attempt.productDigest, attempt.candidateDigest, attempt.terminal.digest].every(value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)))
     throw unavailable('profile');
@@ -221,10 +222,12 @@ export function createProductionExitAuthority(platform: PlatformPort, selection:
         await retained.build.assert(); assertTime(deadline); return retained;
       }
       if (actualMode === 'host') throw unavailable('profile');
-      const oldSelection: BuildSelection = Object.freeze({ build: attempt.build, directory: attempt.buildRoot,
-        guard: attempt.buildGuard, explicit: true });
-      const build = await acquireBuildLease(oldSelection, platform); release.push(build);
+      // The claimed layout equals the recorded root and guard, or under the
+      // proven relocation (relocatedBuild) the moved places they name.
       const layout = claimedLayout(attempt), closing = attempt.runtime;
+      const oldSelection: BuildSelection = Object.freeze({ build: layout.build, directory: layout.buildRoot,
+        guard: layout.guard, explicit: true });
+      const build = await acquireBuildLease(oldSelection, platform); release.push(build);
       if (closeHost && actualMode === 'full' && attempt === current && attempt === candidate &&
           attempt.stage === 'admitted' && previous?.phase === 'ready' && closing?.phase === 'closing' &&
           basename(attempt.terminal?.path ?? '') === 'activation.json' &&

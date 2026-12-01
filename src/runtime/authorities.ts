@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { unavailable } from '../contracts/errors.js';
 import { validator } from '../contracts/schema.js';
-import { packagedLayout, selectedLayout, type BuildSelection, type PackagedLayout } from './selection.js';
+import { packagedLayout, relocatedBuild, selectedLayout, type BuildSelection, type PackagedLayout } from './selection.js';
 import type { Contract } from '../contracts/generated.js';
 import { directory, assertDirectory } from '../profiles/paths.js';
 import { noteHostStartup, assertHostCustody } from './custody.js';
@@ -267,8 +267,12 @@ function readPolicy(input: unknown, layout: PackagedLayout): Readonly<HostPolicy
     const account = userInfo();
     const expectedBuild = join(...installation.stableBuilds, layout.build);
     const expectedState = join(installation.root, installation.browser);
+    // Builds signed before ARC-5.12 name the retired root; relocatedBuild
+    // accepts it only under the installer's relocation record (ARC-5.15).
+    const relocated = typeof buildRoot === 'string' && !buildRoot.startsWith('/') &&
+      relocatedBuild(layout.build, `${account.homedir}/${buildRoot}`)?.buildRoot === layout.buildRoot;
     if (value.purpose !== 'production' || account.uid !== process.geteuid?.() ||
-        buildRoot !== expectedBuild || stateRoot !== expectedState ||
+        (buildRoot !== expectedBuild && !relocated) || stateRoot !== expectedState ||
         join(account.homedir, expectedBuild) !== layout.buildRoot) throw unavailable('browser');
     buildRoot = layout.buildRoot;
     stateRoot = join(account.homedir, expectedState);

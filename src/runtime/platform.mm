@@ -3130,7 +3130,7 @@ struct RetainedMigrationProof {
        !uintNumber(bundle[@"identity"][@"mode"],mode)||(mode&0022)||!(mode&0100)||mode>0777||
        !migrationIdentity(bundle[@"identity"],(unsigned)mode)||!policyContent(bundle[@"policy"])||
        !keys(guard,@[@"path",@"device",@"inode",@"uid",@"mode",@"heldMode"])||
-       ![guard[@"path"] isEqual:claim[@"buildGuard"]]||
+       ![guard[@"path"] isEqual:[NSString stringWithUTF8String:layout.guard.c_str()]]||
        !pattern(guard[@"device"],@"^[0-9]{1,20}$")||!pattern(guard[@"inode"],@"^[1-9][0-9]{0,19}$")||
        !uintNumber(guard[@"uid"],uid)||uid!=geteuid()||!uintNumber(guard[@"mode"],mode)||mode!=0600||
        !uintNumber(guard[@"heldMode"],held)||held!=LOCK_SH) return false;
@@ -4809,7 +4809,7 @@ static bool inspectExit(ExitInspection& job) {
     PackagedLayout layout;
     if(!current||!claimedLayout(current,layout)||!expected||![current isEqual:expected]||![current[@"stage"] isEqual:@"untransferred"]||
        ![@[@"pending",@"claimed",@"cancelled"] containsObject:current[@"phase"]]||current[@"terminal"]!=NSNull.null||
-       job.build.path!=std::string([current[@"buildGuard"] UTF8String])||
+       job.build.path!=layout.guard||
        ![input[@"bundle"] isEqual:[NSString stringWithUTF8String:layout.bundle.c_str()]]||
        !arbol_boundary::signature([input[@"bundle"] UTF8String],false)) return false;
     NSMutableDictionary* cancelled=[current mutableCopy]; cancelled[@"phase"]=@"cancelled";
@@ -5049,9 +5049,11 @@ static bool inspectExit(ExitInspection& job) {
       if(expected!=(id)NSNull.null||input[@"dataAttempt"]!=NSNull.null||
          (input[@"previous"]!=NSNull.null&&!sharedRuntime(input[@"previous"]))||retire) return false;
     } else {
+      // claimedLayout binds the recorded buildGuard, or under a proven
+      // relocation (relocatedBuild, ARC-5.15) the moved guard it names.
       PackagedLayout layout;
       if(!claimedLayout(closed,layout)||expected==(id)NSNull.null||![closed isEqual:expected]||!sameProfile(closed)||
-         job.build.path!=std::string([closed[@"buildGuard"] UTF8String])||
+         job.build.path!=layout.guard||
          ![input[@"bundle"] isEqual:[NSString stringWithUTF8String:layout.bundle.c_str()]]||
          !verifiedSignature(layout,closed)) return false;
       if(unused) {
@@ -5072,7 +5074,7 @@ static bool inspectExit(ExitInspection& job) {
             return verifyClosedReceipt(data,capability,receipt,frontier,job,job.build,bundle)&&
               (prior||shared||receiptMarker(capability,receipt[@"marker"],job));
           })) return false;
-        } else if(guard.fd<0||guard.path!=std::string([data[@"buildGuard"] UTF8String])||!verifiedSignature(dataLayout,data)||
+        } else if(guard.fd<0||guard.path!=dataLayout.guard||!verifiedSignature(dataLayout,data)||
             !verifyClosedReceipt(data,capability,receipt,frontier,job,guard,bundle)||
             (!prior&&!shared&&!receiptMarker(capability,receipt[@"marker"],job))) return false;
       }

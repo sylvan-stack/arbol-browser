@@ -1,8 +1,58 @@
 import { isAbsolute, resolve, dirname, basename, join, sep } from 'node:path';
 import { userInfo } from 'node:os';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, type Stats } from 'node:fs';
 import { validator } from '../contracts/schema.js';
 import { unavailable } from '../contracts/errors.js';
+import { parseStrictJson } from '../profiles/strict-json.js';
 import installation from './installation-paths.json' with { type: 'json' };
+
+/** ARC-5.15: Builds signed before ARC-5.12 recorded the retired places in their
+ * signed policy and in digest-bound exit history, which must stay as written.
+ * Only while the installer's relocation record proves that the retired support
+ * folder is the installed one, renamed, does a recorded retired Build root name
+ * the moved installed layout. Returns the moved root and guard, or undefined
+ * without any filesystem access for every other path. */
+export function relocatedBuild(build: string, recordedRoot: string):
+  { readonly retiredGuard: string; readonly buildRoot: string; readonly guard: string } | undefined {
+  const home = userInfo().homedir, from = `${home}/.local/lib/sylvan-stack/arbol-browser`;
+  const to = join(home, ...installation.application), applications = `${home}/Applications/Arbol Browser`;
+  if (!validator('browser.Build')(build) || recordedRoot !== `${applications}/.mounted/arbol-browser/${build}`) return undefined;
+  const owned = (stat: Stats, mode: number) => stat.uid === process.geteuid?.() && (stat.mode & 0o7777) === mode;
+  const shape = (value: unknown, names: string[]): value is Record<string, any> => !!value && typeof value === 'object' &&
+    !Array.isArray(value) && Object.keys(value).sort().join(',') === [...names].sort().join(',');
+  const digest = (value: unknown) => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+  try {
+    const path = join(to, 'relocation.json'), fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    let bytes: Buffer;
+    try {
+      const held = fstatSync(fd), named = lstatSync(path);
+      if (!held.isFile() || !owned(held, 0o600) || held.nlink !== 1 || held.size < 2 || held.size > 16384 ||
+          held.dev !== named.dev || held.ino !== named.ino) return undefined;
+      bytes = Buffer.alloc(held.size);
+      if (readSync(fd, bytes, 0, held.size, 0) !== held.size) return undefined;
+    } finally { closeSync(fd); }
+    if (bytes.indexOf(0x0a) !== bytes.length - 1) return undefined;
+    const record = parseStrictJson(bytes, 16384) as Record<string, any>, { from: was, predecessor } = record ?? {};
+    const support = lstatSync(to), selected = predecessor?.selection?.build;
+    if (!shape(record, ['format', 'kind', 'from', 'to', 'predecessor']) || record.format !== 1 ||
+        record.kind !== 'browser-installation-relocation' || !shape(record.to, ['support']) || record.to.support !== to ||
+        !shape(was, ['support', 'identity', 'buildRoot', 'executable', 'alias', 'applications']) || was.support !== from ||
+        was.executable !== `${applications}/bin/arbol-browser` || was.alias !== `${home}/.local/bin/arbol-browser` ||
+        was.applications !== applications || !shape(predecessor, ['selection', 'receipt', 'receiptSha256', 'profileFormat']) ||
+        ![1, 2].includes(predecessor.profileFormat) || !digest(predecessor.receiptSha256) ||
+        !shape(predecessor.selection, ['format', 'build', 'imageSha256']) || predecessor.selection.format !== 1 ||
+        !validator('browser.Build')(selected) || was.buildRoot !== `Applications/Arbol Browser/.mounted/arbol-browser/${selected}` ||
+        predecessor.receipt?.build !== selected || predecessor.receipt?.imageSha256 !== predecessor.selection.imageSha256 ||
+        !digest(predecessor.receipt?.launcherSha256) || !shape(was.identity, ['device', 'inode', 'uid', 'mode']) ||
+        !support.isDirectory() || was.identity.device !== String(support.dev) || was.identity.inode !== String(support.ino) ||
+        was.identity.uid !== support.uid || was.identity.mode !== (support.mode & 0o7777) || !owned(support, 0o700)) return undefined;
+    // Only a Build the moved installation holds a release receipt for.
+    const receipt = lstatSync(join(to, 'releases', `${build}.json`));
+    if (!receipt.isFile() || !owned(receipt, 0o600) || receipt.nlink !== 1) return undefined;
+  } catch { return undefined; }
+  return Object.freeze({ retiredGuard: `${from}/uses/${build}`,
+    buildRoot: join(home, ...installation.stableBuilds, build), guard: join(home, ...installation.stableUses, build) });
+}
 
 export interface BuildSelection {
   readonly build: string; readonly explicit: boolean;
@@ -52,11 +102,17 @@ export function claimedLayout(attempt: {
 }): PackagedLayout {
   const suffix = '/runtime/Electron.app/Contents/MacOS/Electron';
   if (!attempt.starter.executable.endsWith(suffix)) throw unavailable('browser');
-  const layout = selectedLayout({ build: attempt.build, directory: attempt.buildRoot,
-    guard: attempt.buildGuard, explicit: true }, attempt.starter.executable.slice(0, -suffix.length));
-  if (attempt.starter.executable !== layout.engine ||
-      (attempt.bootstrap !== null && attempt.bootstrap.executable !== layout.bootstrap) ||
-      (attempt.engine !== null && attempt.engine.executable !== layout.engine)) throw unavailable('browser');
+  // A relocated record keeps its retired strings; the layout is the moved one.
+  const found = relocatedBuild(attempt.build, attempt.buildRoot);
+  const moved = found && attempt.buildGuard === found.retiredGuard ? found : undefined;
+  const place = (path: string) => moved && path.startsWith(`${attempt.buildRoot}/`)
+    ? moved.buildRoot + path.slice(attempt.buildRoot.length) : path;
+  const starter = place(attempt.starter.executable);
+  const layout = selectedLayout({ build: attempt.build, directory: moved?.buildRoot ?? attempt.buildRoot,
+    guard: moved?.guard ?? attempt.buildGuard, explicit: true }, starter.slice(0, -suffix.length));
+  if (starter !== layout.engine ||
+      (attempt.bootstrap !== null && place(attempt.bootstrap.executable) !== layout.bootstrap) ||
+      (attempt.engine !== null && place(attempt.engine.executable) !== layout.engine)) throw unavailable('browser');
   return layout;
 }
 export function selectedLayout(selection: BuildSelection, payload: string): PackagedLayout {
