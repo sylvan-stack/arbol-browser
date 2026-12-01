@@ -89,12 +89,19 @@ const productionFormat2Predecessors = [
   '6247e35382ae2391ef59d754684c04e2a545be4183085d2113db5959dc3ee81a',
   '744d14e382e922f2446b03dab351c876bb4d6b91f4c73fd4dac43a400f57f128',
   '02114366b13f1f19b0dbf8263ad1e64cc4b6fd615329295005720ee02055919e',
+  // Build 53 (ordinal 91), the installation the relocation route moves.
+  'fe5b24f6246ee05d9a18c8efb9d4d107f2e5c745bee3f1e09bc8f76fdfdc2bc2',
 ];
 function predecessorReaderKeys(scope) {
   const keys = ['production', 'isolated'].includes(scope)
     ? [`host-${scope}:1:${profileMigrationPredecessor.productDigest}`] : [];
   if (scope === 'production') keys.push(...productionFormat2Predecessors.map(digest => `host-production:1:${digest}`));
   return keys;
+}
+// Whether a production release may open the profiles of the signed product
+// it replaces: the relocation route refuses before moving when it may not.
+export function productionReadsPredecessor(productDigest) {
+  return predecessorReaderKeys('production').includes(`host-production:1:${productDigest}`);
 }
 export const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 export const canonical = value => JSON.stringify(value, (_key, item) => item && typeof item === 'object' && !Array.isArray(item)

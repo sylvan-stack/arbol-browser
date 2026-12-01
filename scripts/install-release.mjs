@@ -13,7 +13,7 @@ import { inventory, inventoryDigest } from './package-base.mjs';
 import { assertPhysicalCap, canonical, exactFile, hash, json, profileMigrationPredecessor, privateDirectory, retiredInstallation,
   writeExclusive } from './package-host.mjs';
 import { prepareIsolatedMount, verifyIsolatedRelease, withIsolatedVerificationDeadline } from './isolated-release.mjs';
-import { maintenanceFixtureLayout } from './package-host.mjs';
+import { maintenanceFixtureLayout, productionReadsPredecessor } from './package-host.mjs';
 import installation from '../src/runtime/installation-paths.json' with { type: 'json' };
 import { Ajv2020 } from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
@@ -603,6 +603,10 @@ async function installedProfileFormat(context, selected, custody) {
           policy.value.productDigest !== metadata.value.host?.productDigest ||
           metadata.value.sourceIdentity?.commit !== receipt.source) throw new Error('Installed predecessor metadata differs');
       if (!sameFile(await privateJson(receiptPath, 4096), originalReceipt)) throw new Error('Installed predecessor receipt changed');
+      // A relocated predecessor's profiles must stay openable by this release;
+      // otherwise the move would retire the only Browser that can open them.
+      if (context.relocation && !productionReadsPredecessor(policy.value.productDigest))
+        throw new Error('This release cannot open the relocated predecessor\'s profiles');
       return component.profileFormat;
     });
     requireEqual(await guardRecord(provider, mountGuard, held), originalMountGuard);
