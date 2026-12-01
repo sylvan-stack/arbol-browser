@@ -7,9 +7,10 @@
  * terminal.json attempt, with phase "closed" and terminal {path, digest}. This
  * command rebuilds it and checks it against the receipt, the capability and
  * the pending pointer. With --apply it publishes it as claim.json, in the
- * native claim form, under the Browser's registry, owner, startup and claim
- * locks, only while claim.json is absent and the history is unchanged. It
- * writes nothing else. The unchanged verifier checks the result in full, so
+ * native claim form, under the Browser's registry, startup, owner and claim
+ * locks, only while claim.json is absent and the history is unchanged. Besides
+ * claim.json it creates only a missing startup.lock or claim.lock, as the
+ * Browser itself does. The unchanged verifier checks the result in full, so
  * a wrong rebuild is refused there; this command grants no trust of its own.
  *
  * Usage: node scripts/restore-lost-claim.mjs --profile <name> [--apply]
@@ -32,13 +33,25 @@ const runtimeBinding = ['wire', 'profile', 'profileInstance', 'profilePathHash',
   'processStartId', 'build', 'contract', 'agentSocket', 'managementSocket'];
 
 /** The native claim form (attempt.hpp bytes()): NSJSONSerialization with
- * sorted keys, escaped slashes and one trailing newline. Numbers must be
- * integers or plain decimals, which both encoders write identically. */
+ * sorted keys, escaped slashes and one trailing newline. That encoder sorts
+ * keys case-insensitively and numerically and writes fractions with 17
+ * significant digits, so a claim is refused when either would differ from
+ * what this encoder writes. */
 function nativeBytes(value) {
-  const sort = item => Array.isArray(item) ? item.map(sort) : item && typeof item === 'object'
-    ? Object.fromEntries(Object.keys(item).sort().map(key => [key, sort(item[key])])) : item;
+  const nativeOrder = (a, b) => a.localeCompare(b, 'en', { sensitivity: 'base', numeric: true });
+  const sort = item => {
+    if (Array.isArray(item)) return item.map(sort);
+    if (!item || typeof item !== 'object') return item;
+    const keys = Object.keys(item).sort();
+    if (keys.join('\0') !== [...keys].sort(nativeOrder).join('\0')) fail('Claim keys would sort differently natively');
+    return Object.fromEntries(keys.map(key => [key, sort(item[key])]));
+  };
   const text = JSON.stringify(sort(value), (_key, item) => {
-    if (typeof item === 'number' && (!Number.isFinite(item) || /e/i.test(String(item)))) fail('Unsupported number in claim');
+    if (typeof item === 'number') {
+      const plain = String(item), significant = Number.isInteger(item) ? plain
+        : item.toPrecision(17).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
+      if (!Number.isFinite(item) || /e/i.test(plain) || significant !== plain) fail('Claim number would be written differently natively');
+    }
     return item;
   });
   const bytes = Buffer.from(text.replaceAll('/', '\\/') + '\n', 'utf8');
@@ -46,9 +59,10 @@ function nativeBytes(value) {
   return bytes;
 }
 
-function privateDirectory(path) {
+function privateDirectory(path, exact = false) {
   const stat = lstatSync(path);
-  if (!stat.isDirectory() || stat.uid !== userInfo().uid || (stat.mode & 0o077) || realpathSync(path) !== path)
+  if (!stat.isDirectory() || stat.uid !== userInfo().uid || (stat.mode & 0o077) || realpathSync(path) !== path ||
+      (exact && (stat.mode & 0o7777) !== 0o700))
     fail(`Unsafe directory ${path}`);
   return stat;
 }
@@ -73,8 +87,8 @@ function observe(name) {
   const hash = sha256(Buffer.from(profile, 'utf8'));
   if (realpathSync('/tmp') !== '/private/tmp') fail('/tmp is not the system alias');
   const parent = `/tmp/ab-${userInfo().uid}`, leaf = join(parent, hash.slice(0, 32));
-  privateDirectory(realpathSync(parent)); if (realpathSync(leaf) !== `/private${leaf}`) fail('Runtime folder is not physical');
-  privateDirectory(`/private${leaf}`);
+  privateDirectory(realpathSync(parent), true); if (realpathSync(leaf) !== `/private${leaf}`) fail('Runtime folder is not physical');
+  privateDirectory(`/private${leaf}`, true);
   const history = join(state, 'exit-evidence', hash);
   privateDirectory(history);
   const pointer = privateFile(join(history, 'current-attempt.json')), head = privateFile(join(history, 'previous-claim.json'));
@@ -123,9 +137,10 @@ function apply(before) {
   const platform = loadPlatform(), held = [];
   const lock = path => { const h = platform.tryLock(path); if (!h) fail(`Locked: ${path}`); held.push(h); h.assertIdentity(); };
   try {
+    // The starter's order: startup arbitration before the owner lock (start.ts).
     lock(join(before.state, 'registry.lock'));
-    lock(join(before.profile, 'owner.lock'));
     lock(join(before.leaf, 'startup.lock'));
+    lock(join(before.profile, 'owner.lock'));
     lock(join(before.leaf, 'claim.lock'));
     const target = join(before.leaf, 'claim.json');
     if (!absent(target)) fail('claim.json appeared; nothing written');
@@ -135,7 +150,9 @@ function apply(before) {
         Buffer.compare(now.bytes, before.bytes)) fail('History changed while the locks were taken; nothing written');
     const temporary = join(before.leaf, `.claim-restore-${process.pid}-${Date.now()}`);
     const fd = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
-    try { writeSync(fd, before.bytes); fsyncSync(fd); } finally { closeSync(fd); }
+    try { writeSync(fd, before.bytes); fsyncSync(fd); }
+    catch (error) { closeSync(fd); try { unlinkSync(temporary); } catch {} throw error; }
+    closeSync(fd);
     try {
       if (!absent(target)) fail('claim.json appeared; nothing written');
       renameSync(temporary, target);
