@@ -3124,14 +3124,10 @@ struct RetainedMigrationProof {
     if(!record(claim)||!claimedLayout(claim,layout)||!keys(value,@[@"claimSha256",@"bundle",@"guard"])||
        ![value[@"claimSha256"] isEqual:digest(bytes(claim))]) return false;
     id bundle=value[@"bundle"],guard=value[@"guard"];
-    // A migration record keeps the strings it recorded: under a proven
-    // relocation (relocatedBuild, ARC-5.15) its bundle sits under the retired
-    // root that claim names, not the moved layout root.
-    NSString* layoutRoot=[NSString stringWithUTF8String:layout.buildRoot.c_str()];
-    NSString* recordedBundle=[NSString stringWithUTF8String:layout.bundle.c_str()];
-    if([claim[@"buildRoot"] isKindOfClass:NSString.class]&&![claim[@"buildRoot"] isEqual:layoutRoot]&&
-       [recordedBundle hasPrefix:[layoutRoot stringByAppendingString:@"/"]])
-      recordedBundle=[claim[@"buildRoot"] stringByAppendingString:[recordedBundle substringFromIndex:layoutRoot.length]];
+    // A migration record keeps the strings its claim recorded: under a proven
+    // relocation (relocatedBuild, ARC-5.15) the retired bundle and guard.
+    // take() records the same strings, so stored and fresh captures agree.
+    NSString* recordedBundle=[NSString stringWithUTF8String:layout.recordedBundle.c_str()];
     if(!keys(bundle,@[@"path",@"identity",@"policy",@"sourceDigest",@"productDigest",@"candidateDigest"])||
        ![bundle[@"path"] isEqual:recordedBundle]||
        !keys(bundle[@"identity"],@[@"device",@"inode",@"uid",@"mode"])||
@@ -3574,14 +3570,23 @@ struct ExitInspection {
     (activeBuild.fd<0||arbol_boundary::lockIdentity(activeBuild))&&
     (!migrated||migrated->current())&&(!publication||publication->current())&&(!receiptAuthority||receiptAuthority->current())&&
     (!originalClosed||originalClosed->current())&&(!originalData||originalData->current()); }
-  bool historicalBuildLock(id record, const arbol_boundary::Lock& actual, NSDictionary* claim=nil) const {
+  bool historicalBuildLock(id record, const arbol_boundary::Lock& actual, NSDictionary* claim,
+                           const arbol_attempt::PackagedLayout& layout) const {
     if(migrated) return migrated->buildRecord(record,claim);
-    if (actual.heldMode == LOCK_SH) return [record isEqual:arbol_boundary::capsuleLock(actual)];
+    // A relocated claim's records keep the guard path they recorded
+    // (relocatedBuild, ARC-5.15); device, inode, owner, mode and held mode are
+    // still those of the live lock.
+    auto recorded = [&](const arbol_boundary::Lock& lock) {
+      NSMutableDictionary* value = [arbol_boundary::capsuleLock(lock) mutableCopy];
+      if (lock.path == layout.guard) value[@"path"] = [NSString stringWithUTF8String:layout.recordedGuard.c_str()];
+      return value;
+    };
+    if (actual.heldMode == LOCK_SH) return [record isEqual:recorded(actual)];
     if (!maintenance || !originalMaintenanceBuild(actual)) return false;
     // Normalize only the historical record comparison. The actual retained
     // description stays exclusive; no flock downgrade or unlock is issued.
     auto historical = actual; historical.heldMode = LOCK_SH;
-    return [record isEqual:arbol_boundary::capsuleLock(historical)];
+    return [record isEqual:recorded(historical)];
   }
 };
 // The worker owns duplicates of the original registry/owner/Build locks. It
@@ -4049,9 +4054,10 @@ static bool verifyClosedReceipt(NSDictionary* closed,NSDictionary* __strong& cap
      ![capability[@"attempt"][@"engine"] isEqual:closed[@"engine"]]||![capability[@"attempt"][@"bootstrap"] isEqual:closed[@"bootstrap"]]||
      !arbol_attempt::sameRuntimeBinding(capability[@"runtime"],closed[@"runtime"])||
      ![capability[@"attemptPath"] isEqual:[runtimeLeaf stringByAppendingPathComponent:@"claim.json"]]||
-     ![capability[@"bundle"] isEqual:bundle]||![capability[@"markerPath"] isEqual:[profile stringByAppendingPathComponent:@"engine.json"]]||
+     ![capability[@"bundle"] isEqual:[NSString stringWithUTF8String:layout.recordedBundle.c_str()]]||
+     ![capability[@"markerPath"] isEqual:[profile stringByAppendingPathComponent:@"engine.json"]]||
      ![capability[@"locks"][@"owner"] isEqual:profileOwner]||
-     !job.historicalBuildLock(capability[@"locks"][@"build"],proofBuild,closed)||
+     !job.historicalBuildLock(capability[@"locks"][@"build"],proofBuild,closed,layout)||
      ![receipt[@"format"] isEqual:@1]||
      ![receipt[@"profileDirectory"] isEqual:capability[@"profileDirectory"]]||
      ![receipt[@"capabilityDigest"] isEqual:arbol_attempt::digest(arbol_attempt::bytes(capability))]) return false;
@@ -4104,10 +4110,10 @@ static bool verifyUnusedReceipt(NSDictionary* closed,NSDictionary* __strong& rec
      !exitReceiptAt(path,raw,receipt,identity)||![digest(raw) isEqual:closed[@"terminal"][@"digest"]]||
      !arbol_exit::recordKeys(receipt,@[@"format",@"kind",@"actorStage",@"actor",@"attempt",@"baseline",@"baselineDigest",@"bundle",@"locks",@"priorDataClaim",@"marker",@"nativeFacts",@"census",@"observedUs",@"metadataDeadlineUs",@"originalAdmissionExpiryUs"])||
      ![receipt[@"format"] isEqual:@1]||![receipt[@"kind"] isEqual:@"unused-host-terminal"]||
-     ![receipt[@"bundle"] isEqual:[NSString stringWithUTF8String:layout.bundle.c_str()]]||
-     (!job.migrated&&![receipt[@"bundle"] isEqual:job.input[@"bundle"]])||
+     ![receipt[@"bundle"] isEqual:[NSString stringWithUTF8String:layout.recordedBundle.c_str()]]||
+     (!job.migrated&&![job.input[@"bundle"] isEqual:[NSString stringWithUTF8String:layout.bundle.c_str()]])||
      !keys(receipt[@"locks"],@[@"build",@"owner"])||
-     !job.historicalBuildLock(receipt[@"locks"][@"build"],job.build,closed)||
+     !job.historicalBuildLock(receipt[@"locks"][@"build"],job.build,closed,layout)||
      ![receipt[@"marker"] isEqual:@{@"kind":@"unobserved"}]) return false;
   NSDictionary* attempt=receipt[@"attempt"],*baseline=receipt[@"baseline"],*actor=receipt[@"actor"],*facts=receipt[@"nativeFacts"];
   if(!record(attempt)||!record(baseline)||!immutable(attempt,closed)||!immutable(baseline,closed)||
@@ -4201,9 +4207,14 @@ bool MigrationSourceCapture::take(NSDictionary* claim,const arbol_boundary::Lock
        !image.openPath(support+"/images/"+layout.build+".dmg",0600,1024LL*1024*1024)||
        !maintenanceMount(payload.mount,image,job.deadline,backing)) return false;
     NSData* content=[NSData dataWithBytes:policy.content.data() length:policy.content.size()];
+    // The capture records the claim's own strings (the retired bundle and
+    // guard under a proven relocation, ARC-5.15), as source() checks; the
+    // descriptors above stay on the live bundle and the held lock.
     auto historical=guard; historical.heldMode=LOCK_SH;
-    value=@{@"claimSha256":digest(bytes(claim)),@"guard":arbol_boundary::capsuleLock(historical),
-      @"bundle":@{@"path":[NSString stringWithUTF8String:path.c_str()],@"identity":maintenanceIdentity(identity),
+    NSMutableDictionary* recordedLock=[arbol_boundary::capsuleLock(historical) mutableCopy];
+    recordedLock[@"path"]=[NSString stringWithUTF8String:layout.recordedGuard.c_str()];
+    value=@{@"claimSha256":digest(bytes(claim)),@"guard":recordedLock,
+      @"bundle":@{@"path":[NSString stringWithUTF8String:layout.recordedBundle.c_str()],@"identity":maintenanceIdentity(identity),
         @"policy":@{@"identity":maintenanceIdentity(policy.identity),@"sha256":digest(policy.content),@"base64":[content base64EncodedStringWithOptions:0]},
         @"sourceDigest":claim[@"sourceDigest"],@"productDigest":claim[@"productDigest"],@"candidateDigest":claim[@"candidateDigest"]}};
     // Independently authenticate the actual original signed tree against the

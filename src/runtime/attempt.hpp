@@ -121,6 +121,9 @@ inline bool runtime(NSDictionary* p, NSDictionary* attempt) {
 // remain separate checks at every consumer.
 struct PackagedLayout {
   std::string build, buildRoot, guard, bundle, payload, launcher, bootstrap, engine;
+  // The bundle and guard strings a claim recorded: the retired ones under a
+  // proven relocation (relocatedBuild, ARC-5.15), else bundle and guard.
+  std::string recordedBundle, recordedGuard;
   bool installed = false;
 };
 inline NSString* physicalAccountHome() {
@@ -177,9 +180,11 @@ inline bool relocatedBuild(id build, id recordedRoot, RelocatedBuild& out) {
   if (read) { raw.resize((size_t)held.st_size); read = pread(fd,raw.data(),raw.size(),0) == (ssize_t)raw.size(); }
   close(fd);
   NSDictionary* r = read ? qualificationObject(raw,16384) : nil;
-  NSDictionary* was = r[@"from"], *identity = was[@"identity"], *predecessor = r[@"predecessor"];
-  NSDictionary* selection = predecessor[@"selection"], *release = predecessor[@"receipt"];
-  NSString* selected = selection[@"build"];
+  // A nested field is read only once it is known to be an object.
+  auto object = [](id value) -> NSDictionary* { return [value isKindOfClass:NSDictionary.class] ? value : nil; };
+  NSDictionary* was = object(r[@"from"]), *identity = object(was[@"identity"]), *predecessor = object(r[@"predecessor"]);
+  NSDictionary* selection = object(predecessor[@"selection"]), *release = object(predecessor[@"receipt"]);
+  id selected = selection[@"build"];
   uint64_t format = 0, kind = 0, uid = 0, mode = 0;
   auto digestText = [](id value) { return pattern(value,@"^[0-9a-f]{64}$"); };
   if (!keys(r,@[@"format",@"kind",@"from",@"to",@"predecessor"]) || !uintNumber(r[@"format"],format) || format != 1 ||
@@ -230,6 +235,7 @@ inline bool packagedLayout(const std::string& bundle, PackagedLayout& out) {
   out.launcher = out.payload + "/native/host-launch";
   out.bootstrap = bundle + "/Contents/MacOS/arbol-browser-native";
   out.engine = out.payload + "/runtime/Electron.app/Contents/MacOS/Electron";
+  out.recordedBundle = out.bundle; out.recordedGuard = out.guard;
   return true;
 }
 // A signed release binds portable path components. Only this account's
@@ -278,6 +284,11 @@ inline bool claimedLayout(NSDictionary* attempt, PackagedLayout& out) {
         isEqual:[NSString stringWithUTF8String:out.buildRoot.c_str()]] ||
       ![(moved ? [NSString stringWithUTF8String:found.guard.c_str()] : attempt[@"buildGuard"])
         isEqual:[NSString stringWithUTF8String:out.guard.c_str()]]) return false;
+  if (moved) {
+    if (out.bundle.compare(0,found.buildRoot.size(),found.buildRoot)) return false;
+    out.recordedGuard = found.retiredGuard;
+    out.recordedBundle = std::string([recordedRoot UTF8String]) + out.bundle.substr(found.buildRoot.size());
+  }
   for (NSString* key in @[@"bootstrap",@"engine"]) {
     id actor = attempt[key]; if (actor == NSNull.null) continue;
     const std::string& expected = [key isEqual:@"bootstrap"] ? out.bootstrap : out.engine;
