@@ -470,8 +470,15 @@ async function installedImageReceipt(support, selected) {
   return value;
 }
 
+// An installed launcher is itself the command in ~/.arbol/bin (ARC-5.14), so
+// its PATH entry is the launcher file; isolated fixtures keep a separate link.
 async function installedAlias(alias, executable) {
   let info;
+  if (alias === executable) {
+    try { info = await lstat(alias, { bigint: true }); } catch (error) { if (error.code === 'ENOENT') return undefined; throw error; }
+    if (!info.isFile() || info.uid !== BigInt(userInfo().uid)) throw new Error('Browser command has a different owner or type');
+    return { device: info.dev, inode: info.ino };
+  }
   try { info = await lstat(alias, { bigint: true }); } catch (error) { if (error.code === 'ENOENT') return undefined; throw error; }
   if (!info.isSymbolicLink() || info.uid !== BigInt(userInfo().uid) || await readlink(alias) !== executable)
     throw new Error('Browser PATH entry has a different owner or target');
@@ -480,6 +487,7 @@ async function installedAlias(alias, executable) {
 
 async function ensureAlias(alias, executable) {
   if (await installedAlias(alias, executable)) return;
+  if (alias === executable) throw new Error('Published Browser command disappeared');
   await symlink(executable, alias);
   if (!await installedAlias(alias, executable)) throw new Error('Published Browser PATH entry disappeared');
   await syncPath(dirname(alias));
@@ -526,7 +534,7 @@ async function recoverInstall(context, provider, existingOnly = false) {
     if (format === 2) {
       const entry = await installedAlias(alias, executable);
       if ((target === after || aliasBefore) && !entry) throw new Error('Browser PATH entry changed during installation');
-      if (target !== after && !aliasBefore && entry) {
+      if (target !== after && !aliasBefore && entry && alias !== executable) {
         const observed = await installedAlias(alias, executable);
         if (!observed || entry.device !== observed.device || entry.inode !== observed.inode)
           throw new Error('Browser PATH entry changed during rollback');
@@ -632,15 +640,15 @@ async function installationRoute(context, release, custody, expectedMismatch = n
 
 async function releaseContext(release) {
   // The Browser's own folder in ~/.arbol/apps/ and everything below it are
-  // private; ~/.arbol/bin/ holds every Sylvan Stack command and only needs
-  // safe ancestry (ARC-5.12, ARC-5.14).
+  // private; ~/.arbol/bin/ holds every Sylvan Stack command, the signed
+  // launcher included, and only needs safe ancestry (ARC-5.12, ARC-5.14).
+  // Arbol rolls the launcher back at that same path (rel-arbol browser_launcher).
   const { homedir: home } = userInfo(), supportParts = installation.stableUses.slice(0, -1);
   const privateFrom = installation.application.length - 1;
   const support = await safeDirectories(home, supportParts, privateFrom);
   const uses = await safeDirectories(home, installation.stableUses, privateFrom);
-  const bin = await safeDirectories(home, [...installation.application, 'bin'], privateFrom);
-  const executable = join(bin, 'arbol-browser');
-  const alias = join(await safeDirectories(home, installation.commands, installation.commands.length), 'arbol-browser');
+  const bin = await safeDirectories(home, installation.commands, installation.commands.length);
+  const executable = join(bin, 'arbol-browser'), alias = executable;
   const images = await safeDirectories(home, [...supportParts, 'images'], privateFrom);
   const receipts = await safeDirectories(home, [...supportParts, 'releases'], privateFrom);
   const mount = await safeDirectories(home, [...installation.stableBuilds, release.build, 'app'], privateFrom);

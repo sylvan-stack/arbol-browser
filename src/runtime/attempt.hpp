@@ -132,9 +132,9 @@ inline NSString* physicalAccountHome() {
   return [NSString stringWithUTF8String:account.pw_dir];
 }
 inline std::string stableLauncherPath(NSString* home) {
-  NSString* component = [home stringByAppendingPathComponent:@ARBOL_INSTALLATION_STABLE_BUILDS]
-    .stringByDeletingLastPathComponent.stringByDeletingLastPathComponent;
-  NSString* path = [component stringByAppendingPathComponent:@"bin/arbol-browser"];
+  // The signed launcher is itself the command in ~/.arbol/bin (ARC-5.14).
+  NSString* path = [[home stringByAppendingPathComponent:@ARBOL_INSTALLATION_COMMANDS]
+    stringByAppendingPathComponent:@"arbol-browser"];
   return path ? path.fileSystemRepresentation : "";
 }
 inline bool signedIdentity(const std::string& path, NSString* identifier, bool nested = false) {

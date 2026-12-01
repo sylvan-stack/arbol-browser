@@ -55,7 +55,7 @@ export async function snapshotFirstInstall() {
     }
     for (const path of Object.values(paths)) await assert.rejects(lstat(path), { code: 'ENOENT' });
     assert.ok(!runReleaseTool('/bin/ps', ['-axww', '-o', 'comm=']).stdout.split('\n')
-      .some(line => line.trim().startsWith(application + sep)), 'An installed Browser executable is live');
+      .some(line => line.trim().startsWith(application + sep) || line.trim() === alias), 'An installed Browser executable is live');
     const images = plist('/usr/bin/hdiutil', ['info', '-plist']).images;
     assert.ok(!images.some(image => image['image-path']?.startsWith(support + sep) ||
       image['system-entities'].some(entity => entity['mount-point']?.startsWith(application + sep))),

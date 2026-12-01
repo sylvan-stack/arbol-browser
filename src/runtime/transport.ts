@@ -140,7 +140,6 @@ function assertSeqoyaBackend(platform: PlatformPort, home: string, runtime: stri
 
 function assertSeqoyaOpenClient(platform: PlatformPort, identity: ProcessIdentity, build: string): void {
   const home = homedir(), runtime = join(home, '.arbol', 'runtime');
-  const browser = join(home, ...installation.application);
   const engine = join(home, ...installation.stableBuilds, build, 'app', 'ArbolBrowser.app',
     'Contents', 'Resources', 'browser', 'runtime', 'Electron.app', 'Contents', 'MacOS', 'Electron');
   const client = platform.processProvenance(identity.pid);
@@ -149,7 +148,7 @@ function assertSeqoyaOpenClient(platform: PlatformPort, identity: ProcessIdentit
   // The Backend starts a fresh session for the stable launcher. Its exact CLI
   // child shares that session and carries the launcher's original kernel identity.
   const launcher = platform.processProvenance(client.group);
-  if (!launcher || launcher.executable !== join(browser, 'bin', 'arbol-browser') ||
+  if (!launcher || launcher.executable !== join(home, ...installation.commands, 'arbol-browser') ||
       launcher.pid !== launcher.session || launcher.pid !== launcher.group ||
       client.parentStartId !== launcher.startId || client.parentPidVersion !== launcher.pidVersion)
     throw unavailable('browser');

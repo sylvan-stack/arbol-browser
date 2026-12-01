@@ -213,9 +213,9 @@ arbol-browser:@artifact/specs/00-the-browser-component.md#Startup arbitration an
 
 ## Stable macOS release
 
-The installed entry is `~/.arbol/apps/arbol-browser/bin/arbol-browser`.
-The `arbol-browser` command in `~/.arbol/bin/`, on the owner's PATH, resolves
-to that executable. The selected disk image lives in
+The installed entry is the signed launcher `~/.arbol/bin/arbol-browser`,
+itself the `arbol-browser` command on the owner's PATH, with no link. The
+selected disk image lives in
 `~/.arbol/apps/arbol-browser/images/` with its receipt in `releases/`, the
 selection in `selected.json` and the Build guards in `uses/`, and mounts
 read-only under `~/.arbol/apps/arbol-browser/.mounted/arbol-browser/<build>/app`.
