@@ -213,10 +213,13 @@ arbol-browser:@artifact/specs/00-the-browser-component.md#Startup arbitration an
 
 ## Stable macOS release
 
-The installed entry is `~/Applications/Arbol Browser/bin/arbol-browser`.
-The `arbol-browser` PATH entry resolves to that executable. The selected disk
-image lives in `~/.local/lib/sylvan-stack/arbol-browser/images/` and mounts
-read-only under `~/Applications/Arbol Browser/.mounted/arbol-browser/<build>/app`.
+The installed entry is `~/.arbol/apps/arbol-browser/bin/arbol-browser`.
+The `arbol-browser` command in `~/.arbol/bin/`, on the owner's PATH, resolves
+to that executable. The selected disk image lives in
+`~/.arbol/apps/arbol-browser/images/` with its receipt in `releases/`, the
+selection in `selected.json` and the Build guards in `uses/`, and mounts
+read-only under `~/.arbol/apps/arbol-browser/.mounted/arbol-browser/<build>/app`.
+Nothing is installed in `~/.local` or `~/Applications` (ARC-5.12, ARC-5.14).
 The launcher verifies the selected image digest and signed app, and passes the
 original Build guard to the embedded CLI. It uses the installed image and
 selection even when `~/Builds` is unavailable. `-v <build>` accepts only the
