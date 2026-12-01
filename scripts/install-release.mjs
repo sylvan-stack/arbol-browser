@@ -10,7 +10,8 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { addAbortSignal } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { inventory, inventoryDigest } from './package-base.mjs';
-import { assertPhysicalCap, canonical, exactFile, hash, json, profileMigrationPredecessor, privateDirectory, writeExclusive } from './package-host.mjs';
+import { assertPhysicalCap, canonical, exactFile, hash, json, profileMigrationPredecessor, privateDirectory, retiredInstallation,
+  writeExclusive } from './package-host.mjs';
 import { prepareIsolatedMount, verifyIsolatedRelease, withIsolatedVerificationDeadline } from './isolated-release.mjs';
 import { maintenanceFixtureLayout } from './package-host.mjs';
 import installation from '../src/runtime/installation-paths.json' with { type: 'json' };
@@ -560,6 +561,16 @@ async function recoverInstall(context, provider, existingOnly = false) {
   }, false, sharesPrevious ? 'trySharedLock' : existingOnly ? 'tryExistingQualificationObserverLock' : 'tryLock');
 }
 
+// Builds signed before the relocation name their retired mount place as
+// buildRoot. Only the one predecessor a relocation record names, while it is
+// still selected, may carry that root (see relocateRetiredInstallation).
+function relocatedBuildRoot(context, selected, receipt) {
+  const relocation = context.relocation;
+  if (!relocation || isolatedAuthorities.has(context) || !equal(relocation.predecessor.selection, selected) ||
+      !equal(relocation.predecessor.receipt, receipt)) return null;
+  return join(...retiredInstallation.stableBuilds, selected.build);
+}
+
 /** Read the predecessor format from its exact signed installed image, never
  * from a Build number, rehearsal selection or editable format hint. */
 async function installedProfileFormat(context, selected, custody) {
@@ -584,8 +595,9 @@ async function installedProfileFormat(context, selected, custody) {
       const component = metadata.value.component;
       if (!keys(component, ['name', 'version', 'build', 'contract', 'profileFormat']) ||
           !valid('wire.ComponentInfo', { ...component, stateDirectory: policy.value.stateRoot }) ||
-          component.build !== selected.build || policy.value.purpose !== 'production' ||
-          policy.value.build !== selected.build || policy.value.buildRoot !== join(...installation.stableBuilds, selected.build) ||
+          component.build !== selected.build || policy.value.purpose !== 'production' || policy.value.build !== selected.build ||
+          (policy.value.buildRoot !== join(...installation.stableBuilds, selected.build) &&
+            policy.value.buildRoot !== relocatedBuildRoot(context, selected, receipt)) ||
           policy.value.stateRoot !== join(installation.root, installation.browser) ||
           policy.value.metadataDigest !== metadata.sha256 || policy.value.sourceDigest !== metadata.value.sourceDigest ||
           policy.value.productDigest !== metadata.value.host?.productDigest ||
@@ -1503,8 +1515,262 @@ async function ordinaryInstall(context, release, options, route, custody, retry 
 /** Publish the exact selected binary and image under native installation guards.
  * Journal3 is never consumed by rollback, including any exceptional path. */
 export async function installRelease(options) {
-  const release = await verifySignedRelease(options), context = await releaseContext(release);
-  return installVerifiedRelease(context, release, options);
+  const release = await verifySignedRelease(options);
+  return withLockProvider(release.platform, async provider => {
+    // Relocation precedes releaseContext, which would create the new support
+    // folder that the retired one is renamed onto.
+    const relocation = await relocateRetiredInstallation(provider);
+    const context = await releaseContext(release);
+    if (relocation?.relocating) context.relocation = relocation.record;
+    let result;
+    try { result = await installVerifiedRelease(context, release, options, null, provider); }
+    catch (error) {
+      if (!relocation) throw error;
+      try { await rollBackRelocation(provider, relocation.record); }
+      catch (rollback) {
+        throw new Error(`${error.message}; the relocated installation stays for a retry: ${rollback.message}`, { cause: error });
+      }
+      throw error;
+    }
+    if (relocation) await retireRelocatedPlaces(context, release, provider, relocation.record);
+    return result;
+  });
+}
+
+// One-time relocation of the installation that Builds signed before ARC-5.12
+// left in the retired places. The support folder moves by one same-volume
+// rename, so the move itself has no partial state. The relocation record
+// travels inside it and binds the moved directory by device and inode, as
+// Arbol's relocated_registry accepts its retired registry. The record is
+// evidence and is never removed.
+const relocationRecordName = 'relocation.json';
+function retiredPlaces(home) {
+  const at = parts => join(home, ...parts);
+  return { support: at(retiredInstallation.support), applications: at(retiredInstallation.applications),
+    builds: at(retiredInstallation.stableBuilds), executable: at(retiredInstallation.executable),
+    alias: at(retiredInstallation.alias) };
+}
+async function optionalPath(path) {
+  try { return await lstat(path); } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+}
+async function withGuards(provider, paths, work, handles = []) {
+  if (handles.length === paths.length) return work(handles);
+  return withLock(provider, paths[handles.length], handle => withGuards(provider, paths, work, [...handles, handle]), false);
+}
+// A running Browser holds its Build guard shared, so holding every Build guard
+// of a support folder exclusively refuses while any of its Builds is in use.
+async function buildGuards(support) {
+  const names = (await readdir(join(support, 'uses'))).sort();
+  if (names.length > 8192 || names.some(name => !/^[1-9a-f][0-9a-f]{0,15}(\.mount)?$/.test(name)))
+    throw new Error('Browser Build guards are unsupported');
+  return names.filter(buildNumber).map(name => join(support, 'uses', name));
+}
+// A volume mounted below a folder would not move with it.
+async function assertUnmounted(builds) {
+  if (!await optionalPath(builds)) return;
+  const names = await readdir(builds);
+  if (names.length > 8192) throw new Error('Too many Browser mount places');
+  for (const name of names) {
+    const parent = await lstat(join(builds, name)), app = await optionalPath(join(builds, name, 'app'));
+    if (app && app.dev !== parent.dev) throw new InstallationOperationError('A Browser Build is still mounted', 4);
+  }
+}
+function relocationValue(home, places, from, selected, receipt, profileFormat) {
+  return { format: 1, kind: 'browser-installation-relocation',
+    from: { support: places.support, identity: from, buildRoot: join(...retiredInstallation.stableBuilds, selected.build),
+      executable: places.executable, alias: places.alias, applications: places.applications },
+    to: { support: join(home, ...installation.application) },
+    predecessor: { selection: selected, receipt: receipt.value, receiptSha256: receipt.sha256, profileFormat } };
+}
+async function relocatedRecord(places, support) {
+  const record = (await privateJson(join(support, relocationRecordName), 16384)).value, predecessor = record.predecessor;
+  if (!keys(record, ['format', 'kind', 'from', 'to', 'predecessor']) || record.format !== 1 ||
+      record.kind !== 'browser-installation-relocation' || !keys(record.to, ['support']) || record.to.support !== support ||
+      !keys(record.from, ['support', 'identity', 'buildRoot', 'executable', 'alias', 'applications']) ||
+      record.from.support !== places.support || record.from.executable !== places.executable ||
+      record.from.alias !== places.alias || record.from.applications !== places.applications ||
+      !keys(predecessor, ['selection', 'receipt', 'receiptSha256', 'profileFormat']) || ![1, 2].includes(predecessor.profileFormat) ||
+      !digest(predecessor.receiptSha256) || !keys(predecessor.selection, ['format', 'build', 'imageSha256']) ||
+      predecessor.selection.format !== 1 || !buildNumber(predecessor.selection.build) ||
+      record.from.buildRoot !== join(...retiredInstallation.stableBuilds, predecessor.selection.build) ||
+      predecessor.receipt?.build !== predecessor.selection.build ||
+      predecessor.receipt?.imageSha256 !== predecessor.selection.imageSha256 || !digest(predecessor.receipt?.launcherSha256))
+    throw new Error('Browser relocation record is unsafe');
+  // The recorded directory itself, renamed: its identity survives the move.
+  requireEqual(await privateDirectory(support, true), record.from.identity, 'Relocated Browser support is not the recorded directory');
+  return record;
+}
+async function publishRelocationRecord(path, bytes) {
+  const existing = await optionalFile(path, 16384);
+  // A rolled-back attempt left the same record in the retired folder.
+  if (existing && (!existing.bytes.equals(bytes) || existing.identity.mode !== 0o600 || existing.identity.uid !== userInfo().uid))
+    throw new Error('A different Browser relocation record exists');
+  if (!existing) await writeExclusive(path, bytes);
+  await syncPath(path); await syncPath(dirname(path));
+}
+
+// The successor's predecessor proof mounts the moved image afresh, so no
+// retired mount may keep a moved image attached. Detaching is not retirement:
+// the retired launcher re-attaches on demand if the move is rolled back. A
+// busy volume refuses, as a Browser still in use from the retired mount must.
+async function detachRetiredMounts(provider, places) {
+  const images = join(places.support, 'images');
+  const attached = () => plist('/usr/bin/hdiutil', ['info', '-plist']).images.filter(row =>
+    String(row['image-path']).startsWith(`${images}/`) ||
+    row['system-entities']?.some(entity => String(entity['mount-point']).startsWith(`${places.builds}/`)));
+  for (const row of attached()) {
+    const points = (row['system-entities'] ?? []).map(entity => entity['mount-point']).filter(point => typeof point === 'string');
+    const build = /^([1-9a-f][0-9a-f]{0,15})\/app$/.exec(points[0]?.slice(places.builds.length + 1) ?? '')?.[1];
+    if (points.length !== 1 || !build || points[0] !== join(places.builds, build, 'app') ||
+        row['image-path'] !== join(images, `${build}.dmg`)) throw new Error('A retired Browser mount is not its own retired image');
+    await withLock(provider, join(places.support, 'uses', `${build}.mount`), () => {
+      try { run('/usr/bin/hdiutil', ['detach', points[0]]); }
+      catch (cause) { throw new InstallationOperationError('A retired Browser mount is in use', 4, { cause }); }
+    }, false);
+  }
+  if (attached().length) throw new Error('Retired Browser mounts remain attached');
+}
+
+// The same signed image proof as any installed predecessor, read in the
+// retired folder before anything moves. Only its buildRoot is the retired one.
+async function retiredPredecessorFormat(provider, places, selected, receipt, guard, handle) {
+  const original = await guardRecord(provider, guard, handle);
+  const context = { support: places.support, uses: join(places.support, 'uses'),
+    relocation: { predecessor: { selection: selected, receipt: receipt.value } } };
+  return installedProfileFormat(context, selected, { publication: { provider }, assertBuild: async build => {
+    if (build !== selected.build) throw new Error('Retired predecessor reader lacks its Build guard');
+    requireEqual(await guardRecord(provider, guard, handle), original, 'Retired Build guard changed');
+  } });
+}
+
+/** Move a retired installation into the new places when the new support folder
+ * holds no selection and the retired one does. Returns null when there is
+ * nothing to relocate, so every other installation keeps today's checks. After
+ * a crash the move is found by its record and the route resumes forward. */
+async function relocateRetiredInstallation(provider) {
+  const home = userInfo().homedir;
+  if (await realpath(home) !== home) throw new Error('Account home must be physical');
+  const places = retiredPlaces(home), support = join(home, ...installation.application);
+  if (join(home, ...installation.stableUses.slice(0, -1)) !== support) throw new Error('Browser support place differs');
+  const retiredSelection = join(places.support, 'selected.json');
+  if (await optionalPath(support)) {
+    if (await optionalPath(join(support, relocationRecordName))) {
+      const record = await relocatedRecord(places, support);
+      return { record, relocating: equal(await optionalSelection(join(support, 'selected.json')), record.predecessor.selection) };
+    }
+    if (await optionalPath(join(support, 'selected.json')) || !await optionalPath(retiredSelection)) return null;
+    throw new Error('The new Browser support folder exists without a selection; the retired installation cannot move onto it');
+  }
+  if (!await optionalPath(retiredSelection)) return null;
+
+  await safeDirectories(home, installation.application.slice(0, -1), installation.application.length);
+  const executable = join(await safeDirectories(home, installation.commands, installation.commands.length), 'arbol-browser');
+  // rename is the move, so refuse a cross-volume one before taking anything.
+  const from = await privateDirectory(places.support, true), volume = String((await lstat(dirname(support))).dev);
+  const applications = await optionalPath(places.applications);
+  if (from.device !== volume || (applications && String(applications.dev) !== volume))
+    throw new Error('Relocation requires the retired and new Browser places on one volume');
+  const guards = await buildGuards(places.support);
+  return withLock(provider, join(places.support, 'selection.lock'), () => withGuards(provider, guards, async handles => {
+    const selected = await optionalSelection(retiredSelection);
+    const guard = join(places.support, 'uses', selected?.build ?? '');
+    if (!selected || !guards.includes(guard)) throw new Error('Retired Browser selection has no Build guard');
+    if (await optionalPath(join(places.support, 'install-transaction.json')))
+      throw new Error('Finish the retired Browser installation transaction before relocating it');
+    if (await optionalPath(support)) throw new Error('New Browser support appeared during relocation');
+    const receiptPath = join(places.support, 'releases', `${selected.build}.json`);
+    const receipt = await privateJson(receiptPath, 4096);
+    const launcher = await exactFile(places.executable, launcherLimit);
+    if (launcher.sha256 !== receipt.value.launcherSha256 || launcher.identity.mode !== 0o755 ||
+        launcher.identity.uid !== userInfo().uid) throw new Error('Retired Browser launcher differs from its selected release');
+    checkSignature(places.executable, launcherIdentifier);
+    const link = await optionalPath(places.alias);
+    if (link && (!link.isSymbolicLink() || link.uid !== userInfo().uid || await readlink(places.alias) !== places.executable))
+      throw new Error('Retired Browser PATH entry has a different owner or target');
+    const command = await optionalFile(executable, launcherLimit);
+    if (command && command.sha256 !== launcher.sha256) throw new Error('The Browser command already holds another launcher');
+    await detachRetiredMounts(provider, places);
+    const format = await retiredPredecessorFormat(provider, places, selected, receipt, guard, handles[guards.indexOf(guard)]);
+    if (![1, 2].includes(format)) throw new Error('Retired Browser predecessor has an unsupported profile format');
+    const record = relocationValue(home, places, from, selected, receipt, format);
+    await publishRelocationRecord(join(places.support, relocationRecordName), encode(record));
+    // A copy: the retired launcher keeps running the retired installation if
+    // the move rolls back, and the copy is the ordinary successor's predecessor
+    // launcher, which its journal backs up and restores.
+    if (!command) await replaceFile(executable, launcher.bytes, 0o755);
+    const copied = await exactFile(executable, launcherLimit);
+    if (copied.sha256 !== launcher.sha256 || copied.identity.mode !== 0o755) throw new Error('Copied predecessor launcher differs');
+    checkSignature(executable, launcherIdentifier);
+    requireEqual(await optionalSelection(retiredSelection), selected, 'Retired Browser selection changed');
+    if (!sameFile(await privateJson(receiptPath, 4096), receipt)) throw new Error('Retired Browser receipt changed');
+    requireEqual(await privateDirectory(places.support, true), from, 'Retired Browser support changed');
+    await rename(places.support, support);
+    await syncPath(dirname(places.support)); await syncPath(dirname(support));
+    requireEqual(await privateDirectory(support, true), from, 'Relocated Browser support is not the retired directory');
+    return { record, relocating: true };
+  }), false);
+}
+
+// A failed successor installation restores the retired installation, as the
+// installer's journal restores the previous launcher. Only while the
+// predecessor is still selected and no journal is pending; otherwise the
+// relocated installation stays for the next run to resume.
+async function rollBackRelocation(provider, record) {
+  const home = userInfo().homedir, places = retiredPlaces(home), support = record.to.support;
+  const selectionPath = join(support, 'selected.json'), executable = join(home, ...installation.commands, 'arbol-browser');
+  if (!equal(await optionalSelection(selectionPath), record.predecessor.selection) ||
+      await optionalPath(join(support, 'install-transaction.json'))) return;
+  const guards = await buildGuards(support);
+  await withLock(provider, join(support, 'selection.lock'), () => withGuards(provider, guards, async () => {
+    requireEqual(await optionalSelection(selectionPath), record.predecessor.selection, 'Browser selection changed during rollback');
+    if (await optionalPath(join(support, 'install-transaction.json'))) throw new Error('A pending installation blocks relocation rollback');
+    if (await optionalPath(places.support)) throw new Error('The retired Browser support folder reappeared');
+    requireEqual(await privateDirectory(support, true), record.from.identity, 'Relocated Browser support is not the recorded directory');
+    await assertUnmounted(join(home, ...installation.stableBuilds));
+    const launcher = await exactFile(places.executable, launcherLimit);
+    const command = await optionalFile(executable, launcherLimit);
+    if (launcher.sha256 !== record.predecessor.receipt.launcherSha256 ||
+        (command && command.sha256 !== record.predecessor.receipt.launcherSha256))
+      throw new Error('Predecessor launchers changed during relocation');
+    await rename(support, places.support);
+    await syncPath(dirname(support)); await syncPath(dirname(places.support));
+    if (command) { await unlink(executable); await syncPath(dirname(executable)); }
+  }), false);
+}
+
+// The retired command link and Applications folder go only once the
+// successor's own signed launcher is the selected Browser command. The folder
+// is renamed aside into the new support, not deleted: it keeps the Build 53
+// launcher and mount places as evidence, it leaves ~/Applications in one
+// atomic step, and delivery archives the support folder as a whole.
+async function retireRelocatedPlaces(context, release, provider, record) {
+  const places = retiredPlaces(context.home), aside = join(context.support, 'retired-applications');
+  if (!await optionalPath(places.alias) && !await optionalPath(places.applications)) return;
+  await withLock(provider, join(context.support, 'selection.lock'), async () => {
+    requireEqual(await optionalSelection(context.selectionPath),
+      { format: 1, build: release.build, imageSha256: release.imageSha256 }, 'Retired places stay until the successor is selected');
+    if (await installationJournal(context.support)) throw new Error('Retired places stay while an installation is pending');
+    const launcher = await exactFile(context.executable, launcherLimit);
+    if (launcher.sha256 !== release.launcher.sha256 || launcher.identity.mode !== 0o755)
+      throw new Error('Retired places stay until the new Browser launcher verifies');
+    checkContextLauncher(context, context.executable, release.launcher.sha256);
+    const link = await optionalPath(places.alias);
+    if (link) {
+      if (!link.isSymbolicLink() || link.uid !== userInfo().uid || await readlink(places.alias) !== record.from.executable)
+        throw new Error('Retired Browser PATH entry has a different owner or target');
+      await unlink(places.alias); await syncPath(dirname(places.alias));
+    }
+    const applications = await optionalPath(places.applications);
+    if (applications) {
+      await privateDirectory(places.applications, true);
+      if (await optionalPath(aside)) throw new Error('The retired Applications folder already has an aside place');
+      if (String(applications.dev) !== (await privateDirectory(context.support, true)).device)
+        throw new Error('The retired Applications folder is on another volume');
+      await assertUnmounted(places.builds);
+      await rename(places.applications, aside);
+      await syncPath(dirname(places.applications)); await syncPath(context.support);
+    }
+  }, false);
 }
 
 async function recoverCompatibleInstallation(context, provider, release, qualification) {
@@ -1524,11 +1790,13 @@ async function recoverCompatibleInstallation(context, provider, release, qualifi
   return true;
 }
 
-async function installVerifiedRelease(context, release, options, qualification = null) {
+// heldProvider lets the relocation route keep one signed lock provider for its
+// move, the successor installation and its rollback.
+async function installVerifiedRelease(context, release, options, qualification = null, heldProvider = null) {
   await assertContext(context);
   const retainPrevious = options.retainPrevious === true;
   if (retainPrevious && (qualification || isolatedAuthorities.has(context))) throw new Error('Compatible update requires the installed Browser');
-  return withLockProvider(release.platform, async provider => {
+  const install = async provider => {
     const existingOnly = Boolean(qualification?.mode);
     const retry = qualification?.mode === 'retry';
     const interruption = qualification?.interruption ?? null;
@@ -1626,7 +1894,8 @@ async function installVerifiedRelease(context, release, options, qualification =
       // retry refusals before compatible installation have no cleanup to do.
       if (qualification?.role !== 'A' && (!existingOnly || compatibleStarted)) await recover();
     }
-  });
+  };
+  return heldProvider ? install(heldProvider) : withLockProvider(release.platform, install);
 }
 
 function qualificationReleaseInput({ image, signedReceipt, review }) {

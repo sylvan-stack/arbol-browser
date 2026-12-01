@@ -151,6 +151,20 @@ async function protectedPath(path) {
     return join(await realpath(current), ...tail); // dangling existing aliases refuse
   }
 }
+// The places Builds signed before the relocation (ARC-5.12) installed into.
+// Build 53 lives there until the installer's one-time relocation route moves
+// it, so they stay protected until delivery archives them (ARC-5.15), as in
+// attempt.hpp. The command link resolves into the Applications folder.
+export const retiredInstallation = Object.freeze({
+  support: ['.local', 'lib', 'sylvan-stack', 'arbol-browser'],
+  applications: ['Applications', 'Arbol Browser'],
+  stableBuilds: ['Applications', 'Arbol Browser', '.mounted', 'arbol-browser'],
+  executable: ['Applications', 'Arbol Browser', 'bin', 'arbol-browser'],
+  alias: ['.local', 'bin', 'arbol-browser'],
+});
+function retiredLocations(home) {
+  return [join(home, ...retiredInstallation.support), join(home, ...retiredInstallation.applications)];
+}
 function protectedLocations(home) {
   return [join(home, ...installation.builds), join(home, ...installation.payloads),
     join(home, installation.root, installation.browser)];
@@ -164,7 +178,7 @@ export async function maintenanceFixtureLayout(buildRoot, stateRoot) {
       !/^[1-9a-f][0-9a-f]{0,15}$/.test(basename(buildRoot))) fail('Invalid maintenance fixture layout');
   const home = await realpath(userInfo().homedir);
   for (const path of [...protectedLocations(home), join(home, installation.root),
-    join(home, ...installation.stableBuilds), join(home, ...installation.stableUses)]) {
+    join(home, ...installation.stableBuilds), join(home, ...installation.stableUses), ...retiredLocations(home)]) {
     const protectedRoot = (await protectedPath(path)).normalize('NFC').toLowerCase();
     const actual = fixture.normalize('NFC').toLowerCase();
     if (inside(actual, protectedRoot) || inside(protectedRoot, actual)) fail('Maintenance fixture overlaps installed authority');
@@ -202,6 +216,7 @@ export async function assertHostIsolation(buildRoot, stateRoot, output) {
     if (resolve(output) !== output || await protectedPath(output) !== output) fail('Staging output must be physical');
     protectedRoots.push(await realpath(root), buildRoot, stateRoot,
       await protectedPath(join(home, ...installation.application)), await protectedPath(join(home, ...installation.commands)));
+    for (const path of retiredLocations(home)) protectedRoots.push(await protectedPath(path));
     // A prospective leaf has no inode yet. Conservatively compare spellings
     // that can refer to the same path on macOS volumes that fold case or Unicode.
     const comparable = path => path.normalize('NFC').toLowerCase();
