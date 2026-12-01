@@ -13,7 +13,7 @@ import { inventory, inventoryDigest } from './package-base.mjs';
 import { assertPhysicalCap, canonical, exactFile, hash, json, profileMigrationPredecessor, privateDirectory, retiredInstallation,
   writeExclusive } from './package-host.mjs';
 import { prepareIsolatedMount, verifyIsolatedRelease, withIsolatedVerificationDeadline } from './isolated-release.mjs';
-import { maintenanceFixtureLayout, productionReadsPredecessor } from './package-host.mjs';
+import { maintenanceFixtureLayout } from './package-host.mjs';
 import installation from '../src/runtime/installation-paths.json' with { type: 'json' };
 import { Ajv2020 } from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
@@ -250,7 +250,7 @@ async function withProductionImage(image, build, expectedSha256, inspect) {
 export async function verifySignedRelease({ image, signedReceiptPath }) {
   if (process.platform !== 'darwin' || process.arch !== 'arm64') throw new Error('Release installation requires Darwin arm64');
   const signed = await signedReceipt(signedReceiptPath), expected = signed.value;
-  let launcher, platform, metadata;
+  let launcher, platform, metadata, compatibleReaderKeys;
   await withProductionImage(image, expected.build, expected.imageSha256, async app => {
     checkSignature(app, publisher.bundleIdentifier, true);
     await assertPhysicalCap(app);
@@ -275,11 +275,19 @@ export async function verifySignedRelease({ image, signedReceiptPath }) {
     checkSignature(addon);
     platform = await exactFile(addon, launcherLimit);
     if (platform.sha256 !== expected.files[relativePlatform]) throw new Error('Signed installer lock provider differs');
+    // The release's own signed reader list decides which predecessors' profiles it opens.
+    const compatibility = await json(join(app, 'Contents/Resources/native-compatibility.json'));
+    compatibleReaderKeys = compatibility.value?.compatibleReaderKeys;
+    if (compatibility.sha256 !== expected.policy.compatibilityDigest ||
+        compatibility.sha256 !== expected.files['Contents/Resources/native-compatibility.json'] ||
+        !Array.isArray(compatibleReaderKeys) || compatibleReaderKeys.some(key => typeof key !== 'string'))
+      throw new Error('Signed release compatibility differs');
     if (!sameFile(await json(signedReceiptPath), signed)) throw new Error('Release receipt changed during verification');
   });
   return { build: expected.build, source: expected.source, imageSha256: expected.imageSha256,
     payloadDigest: expected.payloadDigest, sourceDigest: metadata.value.sourceDigest,
-    productDigest: expected.productDigest, profileFormat: 2, launcher, platform };
+    productDigest: expected.productDigest, profileFormat: 2, launcher, platform,
+    compatibleReaderKeys: Object.freeze([...compatibleReaderKeys]) };
 }
 
 /** Narrow historical input for the reviewed isolated predecessor adapter.
@@ -605,7 +613,7 @@ async function installedProfileFormat(context, selected, custody) {
       if (!sameFile(await privateJson(receiptPath, 4096), originalReceipt)) throw new Error('Installed predecessor receipt changed');
       // A relocated predecessor's profiles must stay openable by this release;
       // otherwise the move would retire the only Browser that can open them.
-      if (context.relocation && !productionReadsPredecessor(policy.value.productDigest))
+      if (context.relocation && !context.readerKeys?.includes(`host-production:1:${policy.value.productDigest}`))
         throw new Error('This release cannot open the relocated predecessor\'s profiles');
       return component.profileFormat;
     });
@@ -1523,9 +1531,9 @@ export async function installRelease(options) {
   return withLockProvider(release.platform, async provider => {
     // Relocation precedes releaseContext, which would create the new support
     // folder that the retired one is renamed onto.
-    const relocation = await relocateRetiredInstallation(provider);
+    const relocation = await relocateRetiredInstallation(provider, release.compatibleReaderKeys);
     const context = await releaseContext(release);
-    if (relocation?.relocating) context.relocation = relocation.record;
+    if (relocation?.relocating) { context.relocation = relocation.record; context.readerKeys = release.compatibleReaderKeys; }
     let result;
     try { result = await installVerifiedRelease(context, release, options, null, provider); }
     catch (error) {
@@ -1637,9 +1645,9 @@ async function detachRetiredMounts(provider, places) {
 
 // The same signed image proof as any installed predecessor, read in the
 // retired folder before anything moves. Only its buildRoot is the retired one.
-async function retiredPredecessorFormat(provider, places, selected, receipt, guard, handle) {
+async function retiredPredecessorFormat(provider, places, selected, receipt, guard, handle, readerKeys) {
   const original = await guardRecord(provider, guard, handle);
-  const context = { support: places.support, uses: join(places.support, 'uses'),
+  const context = { support: places.support, uses: join(places.support, 'uses'), readerKeys,
     relocation: { predecessor: { selection: selected, receipt: receipt.value } } };
   return installedProfileFormat(context, selected, { publication: { provider }, assertBuild: async build => {
     if (build !== selected.build) throw new Error('Retired predecessor reader lacks its Build guard');
@@ -1651,7 +1659,7 @@ async function retiredPredecessorFormat(provider, places, selected, receipt, gua
  * holds no selection and the retired one does. Returns null when there is
  * nothing to relocate, so every other installation keeps today's checks. After
  * a crash the move is found by its record and the route resumes forward. */
-async function relocateRetiredInstallation(provider) {
+async function relocateRetiredInstallation(provider, readerKeys) {
   const home = userInfo().homedir;
   if (await realpath(home) !== home) throw new Error('Account home must be physical');
   const places = retiredPlaces(home), support = join(home, ...installation.application);
@@ -1694,7 +1702,7 @@ async function relocateRetiredInstallation(provider) {
     const command = await optionalFile(executable, launcherLimit);
     if (command && command.sha256 !== launcher.sha256) throw new Error('The Browser command already holds another launcher');
     await detachRetiredMounts(provider, places);
-    const format = await retiredPredecessorFormat(provider, places, selected, receipt, guard, handles[guards.indexOf(guard)]);
+    const format = await retiredPredecessorFormat(provider, places, selected, receipt, guard, handles[guards.indexOf(guard)], readerKeys);
     if (![1, 2].includes(format)) throw new Error('Retired Browser predecessor has an unsupported profile format');
     const record = relocationValue(home, places, from, selected, receipt, format);
     await publishRelocationRecord(join(places.support, relocationRecordName), encode(record));
