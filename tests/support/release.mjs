@@ -38,11 +38,11 @@ export async function snapshotFirstInstall() {
   assert.equal(process.platform, 'darwin');
   const { homedir: home, uid } = userInfo();
   assert.equal(uid, process.getuid());
-  const applications = join(home, installation.stableBuilds[0]);
-  const application = join(home, ...installation.stableBuilds.slice(0, 2));
+  const applications = join(home, ...installation.application.slice(0, -1));
+  const application = join(home, ...installation.application);
   const support = join(home, ...installation.stableUses.slice(0, -1));
   const state = join(home, installation.root, installation.browser);
-  const alias = join(home, '.local/bin/arbol-browser');
+  const alias = join(home, ...installation.commands, 'arbol-browser');
   const paths = { application, support, state, alias };
   const read = async () => {
     const parents = [];
