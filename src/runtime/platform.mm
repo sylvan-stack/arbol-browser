@@ -3124,13 +3124,21 @@ struct RetainedMigrationProof {
     if(!record(claim)||!claimedLayout(claim,layout)||!keys(value,@[@"claimSha256",@"bundle",@"guard"])||
        ![value[@"claimSha256"] isEqual:digest(bytes(claim))]) return false;
     id bundle=value[@"bundle"],guard=value[@"guard"];
+    // A migration record keeps the strings it recorded: under a proven
+    // relocation (relocatedBuild, ARC-5.15) its bundle sits under the retired
+    // root that claim names, not the moved layout root.
+    NSString* layoutRoot=[NSString stringWithUTF8String:layout.buildRoot.c_str()];
+    NSString* recordedBundle=[NSString stringWithUTF8String:layout.bundle.c_str()];
+    if([claim[@"buildRoot"] isKindOfClass:NSString.class]&&![claim[@"buildRoot"] isEqual:layoutRoot]&&
+       [recordedBundle hasPrefix:[layoutRoot stringByAppendingString:@"/"]])
+      recordedBundle=[claim[@"buildRoot"] stringByAppendingString:[recordedBundle substringFromIndex:layoutRoot.length]];
     if(!keys(bundle,@[@"path",@"identity",@"policy",@"sourceDigest",@"productDigest",@"candidateDigest"])||
-       ![bundle[@"path"] isEqual:[NSString stringWithUTF8String:layout.bundle.c_str()]]||
+       ![bundle[@"path"] isEqual:recordedBundle]||
        !keys(bundle[@"identity"],@[@"device",@"inode",@"uid",@"mode"])||
        !uintNumber(bundle[@"identity"][@"mode"],mode)||(mode&0022)||!(mode&0100)||mode>0777||
        !migrationIdentity(bundle[@"identity"],(unsigned)mode)||!policyContent(bundle[@"policy"])||
        !keys(guard,@[@"path",@"device",@"inode",@"uid",@"mode",@"heldMode"])||
-       ![guard[@"path"] isEqual:[NSString stringWithUTF8String:layout.guard.c_str()]]||
+       ![guard[@"path"] isEqual:claim[@"buildGuard"]]||
        !pattern(guard[@"device"],@"^[0-9]{1,20}$")||!pattern(guard[@"inode"],@"^[1-9][0-9]{0,19}$")||
        !uintNumber(guard[@"uid"],uid)||uid!=geteuid()||!uintNumber(guard[@"mode"],mode)||mode!=0600||
        !uintNumber(guard[@"heldMode"],held)||held!=LOCK_SH) return false;

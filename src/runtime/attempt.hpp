@@ -248,7 +248,8 @@ inline NSString* policyStateRoot(NSDictionary* policy, const PackagedLayout& lay
   NSString* state = [@ARBOL_INSTALLATION_ROOT stringByAppendingPathComponent:@ARBOL_INSTALLATION_BROWSER];
   // Builds signed before ARC-5.12 name the retired root (relocatedBuild).
   RelocatedBuild moved; id signedRoot = policy[@"buildRoot"];
-  const bool relocated = home && path(signedRoot) && ![signedRoot hasPrefix:@"/"] &&
+  // Old Builds sign a relative root, which path() (absolute only) rejects.
+  const bool relocated = home && [signedRoot isKindOfClass:NSString.class] && [signedRoot length] && ![signedRoot hasPrefix:@"/"] &&
     relocatedBuild(build,[NSString stringWithFormat:@"%@/%@",home,signedRoot],moved) && moved.buildRoot == layout.buildRoot;
   if (!home || ![policy[@"purpose"] isEqual:@"production"] ||
       (![signedRoot isEqual:buildPath] && !relocated) || ![policy[@"stateRoot"] isEqual:state] ||
