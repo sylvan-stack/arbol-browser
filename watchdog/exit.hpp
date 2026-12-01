@@ -383,11 +383,11 @@ inline NSDictionary* fileIdentity(const struct stat& st) {
   return @{@"device":[NSString stringWithUTF8String:std::to_string(st.st_dev).c_str()],
     @"inode":[NSString stringWithUTF8String:std::to_string(st.st_ino).c_str()],@"uid":@(st.st_uid),@"mode":@(st.st_mode&07777)};
 }
-inline NSString* bootSession() {
-  char uuid[64]{}; size_t size=sizeof(uuid);
-  if(sysctlbyname("kern.bootsessionuuid",uuid,&size,nullptr,0)||size<36||size>sizeof(uuid)||uuid[sizeof(uuid)-1]) return nil;
-  NSString* value=[[NSString stringWithUTF8String:uuid] lowercaseString];
-  return arbol_attempt::pattern(value,@"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")?value:nil;
+// Records written before 1 December 2026 may still carry the retired
+// machine-session field. A reader accepts it only to settle such a record;
+// no writer emits it and no check compares it (BRW-4.21).
+inline bool recordKeys(NSDictionary* object,NSArray* expected) {
+  return arbol_attempt::keys(object,expected)||arbol_attempt::keys(object,[expected arrayByAddingObject:@"bootSession"]);
 }
 inline bool privateDirectoryAt(int parent,const char* name,struct stat& out,bool exclusive=false) {
   bool created=!mkdirat(parent,name,0700);
@@ -1195,11 +1195,10 @@ public:
     // read. Real held-guard readers and post-enrollment marker binding verify it.
     bool priorOK=priorExpectation(prior);
     if(!priorOK) return false;
-    NSString* boot=bootSession(); if(!boot) return false;
     NSString* receiptPath=[[[state stringByAppendingPathComponent:@"exit-evidence"] stringByAppendingPathComponent:attempt[@"profilePathHash"]] stringByAppendingPathComponent:attempt[@"request"]];
     NSArray* streams=nil; if(!createLedgers(receiptPath,root.st_dev,streams)) return false;
 
-    value_=@{@"format":@1,@"kind":@"host-finalization",@"bootSession":boot,@"bundle":[NSString stringWithUTF8String:c.bundle.c_str()],
+    value_=@{@"format":@1,@"kind":@"host-finalization",@"bundle":[NSString stringWithUTF8String:c.bundle.c_str()],
       @"main":arbol_boundary::capsuleIdentity(c.main,c.session),@"locks":@{@"owner":arbol_boundary::capsuleLock(c.owner),@"build":arbol_boundary::capsuleLock(c.build)},
       @"attempt":attempt,@"attemptPath":[NSString stringWithUTF8String:(claim.at.path+"/claim.json").c_str()],
       @"profileDirectory":fileIdentity(root),@"profileRecord":fileIdentity(record),@"profileRecordDigest":arbol_attempt::digest(profileRaw),
@@ -1230,9 +1229,8 @@ public:
     if(!anonymousBytes(8,raw_,deadline)||!anonymousFile(9,true,sizeof(SharedState))) return false;
     value_=arbol_attempt::json(raw_); NSDictionary* main=value_[@"main"],*locks=value_[@"locks"],*attempt=value_[@"attempt"];
     arbol_attempt::PackagedLayout layout;
-    if(!arbol_attempt::keys(value_,@[@"format",@"kind",@"bootSession",@"bundle",@"main",@"locks",@"attempt",@"attemptPath",@"profileDirectory",@"profileRecord",@"profileRecordDigest",@"directories",@"receiptDirectory",@"family",@"runtime",@"markerPath",@"prior"]) ||
+    if(!arbol_attempt::keys(value_,@[@"format",@"kind",@"bundle",@"main",@"locks",@"attempt",@"attemptPath",@"profileDirectory",@"profileRecord",@"profileRecordDigest",@"directories",@"receiptDirectory",@"family",@"runtime",@"markerPath",@"prior"]) ||
        ![value_[@"format"] isEqual:@1]||![value_[@"kind"] isEqual:@"host-finalization"]||
-       ![value_[@"bootSession"] isEqual:bootSession()]||
        ![value_[@"bundle"] isEqual:[NSString stringWithUTF8String:c.bundle.c_str()]]||
        ![main isEqual:arbol_boundary::capsuleIdentity(c.main,c.session)]||
        ![locks isEqual:@{@"owner":arbol_boundary::capsuleLock(c.owner),@"build":arbol_boundary::capsuleLock(c.build)}]||
@@ -1380,7 +1378,7 @@ public:
     if(!marker||!frontier||![frontier isEqual:quiescenceProof_[@"family"]]||!ordinaryCurrent(c,deadline)) return false;
     Identity self; if(arbol_boundary::observe(getpid(),self)!=1||!arbol_boundary::same(self,c.primary)) return false;
     ordinaryProof_=@{@"format":@1,@"kind":@"ordinary-post-exit",@"capabilityDigest":arbol_attempt::digest(raw_),
-      @"bootSession":value_[@"bootSession"],@"attempt":current,@"runtime":value_[@"runtime"],
+      @"attempt":current,@"runtime":value_[@"runtime"],
       @"profileDirectory":value_[@"profileDirectory"],@"profileRecordDigest":value_[@"profileRecordDigest"],
       @"main":value_[@"main"],@"primary":arbol_boundary::capsuleIdentity(c.primary),@"custody":arbol_boundary::capsuleIdentity(c.custody),
       @"lastHolder":arbol_boundary::capsuleIdentity(self,c.session),@"marker":marker,@"family":frontier,@"quiescence":quiescenceProof_,
@@ -1489,7 +1487,7 @@ public:
        !arbol_attempt::sameFile(cleanIdentity,checkedClean)||!readNativeFile(receipts.fd,"proof.json",actualJournal,checkedJournal,exitReceiptLimit)||
        actualJournal!=journalRaw||!arbol_attempt::sameFile(journalIdentity,checkedJournal)||
        ![family_->frontierTuple() isEqual:ordinaryProof_[@"family"]]) return false;
-    NSDictionary* activation=@{@"format":@1,@"kind":@"activated-exit",@"bootSession":value_[@"bootSession"],
+    NSDictionary* activation=@{@"format":@1,@"kind":@"activated-exit",
       @"profileInstance":current[@"profileInstance"],@"profilePathHash":current[@"profilePathHash"],@"request":current[@"request"],
       @"build":current[@"build"],@"sourceDigest":current[@"sourceDigest"],@"productDigest":current[@"productDigest"],@"candidateDigest":current[@"candidateDigest"],
       @"profileDirectory":value_[@"profileDirectory"],@"capabilityDigest":arbol_attempt::digest(raw_),@"marker":cleanMarker,
@@ -1678,7 +1676,7 @@ public:
       id marker=terminalMarker(c); NSDictionary* frontier=family_->frontierTuple(); Identity self;
       if(!marker||!frontier||arbol_boundary::observe(getpid(),self)!=1||
          !arbol_boundary::same(self,mainLast?c.main:(role_==1?c.primary:c.custody))||!currentTerminal()) return false;
-      NSDictionary* receipt=@{@"format":@1,@"kind":@"terminal-exit",@"disposition":@"dirty",@"bootSession":value_[@"bootSession"],
+      NSDictionary* receipt=@{@"format":@1,@"kind":@"terminal-exit",@"disposition":@"dirty",
         @"profileInstance":current[@"profileInstance"],@"profilePathHash":current[@"profilePathHash"],@"profileDirectory":value_[@"profileDirectory"],
         @"profileRecordDigest":value_[@"profileRecordDigest"],@"request":current[@"request"],@"build":current[@"build"],
         @"sourceDigest":current[@"sourceDigest"],@"productDigest":current[@"productDigest"],@"candidateDigest":current[@"candidateDigest"],
@@ -1921,8 +1919,7 @@ public:
     directory.fd=openat(history.fd,[value[@"request"] UTF8String],O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
     NSDictionary* prior=nil; std::string headRaw; bool headAbsent;
     if(directory.fd<0||!priorData(history.fd,prior,headRaw,headAbsent)||!self()||!emptyCensus()||arbol_boundary::clockMs()>=metadataDeadline_) return false;
-    NSString* boot=bootSession(); if(!boot) return false;
-    NSDictionary* receipt=@{@"format":@1,@"kind":@"unused-host-terminal",@"bootSession":boot,@"actorStage":stage_,@"actor":actor_,
+    NSDictionary* receipt=@{@"format":@1,@"kind":@"unused-host-terminal",@"actorStage":stage_,@"actor":actor_,
       @"attempt":value,@"baseline":baseline_,@"baselineDigest":arbol_attempt::digest(baselineRaw_),@"bundle":[NSString stringWithUTF8String:bundle_.c_str()],
       @"locks":@{@"build":arbol_boundary::capsuleLock(build_),@"owner":ownerAttempted_?(id)arbol_boundary::capsuleLock(owner_):(id)NSNull.null},
       @"priorDataClaim":prior,@"marker":@{@"kind":@"unobserved"},
@@ -2040,15 +2037,15 @@ inline bool migrationProfileEntry(id value) {
 }
 inline bool migrationReceipt(id value) {
   using namespace arbol_attempt;
-  return profileFormat==2&&keys(value,@[@"format",@"kind",@"attempt",@"transactionSha256",@"profilePath",@"profileSha256",@"instance",
-    @"directory",@"evidence",@"originalRecord",@"convertedRecord",@"originalMarker",@"convertedMarker",@"bootSession",@"writer",
+  return profileFormat==2&&arbol_exit::recordKeys(value,@[@"format",@"kind",@"attempt",@"transactionSha256",@"profilePath",@"profileSha256",@"instance",
+    @"directory",@"evidence",@"originalRecord",@"convertedRecord",@"originalMarker",@"convertedMarker",@"writer",
     @"sourceSha256",@"productSha256",@"candidateSha256"])&&migrationFormat(value[@"format"],1)&&
     [value[@"kind"] isEqual:@"browser-profile-migration-receipt"]&&pattern(value[@"attempt"],@"^[0-9a-f]{32}$")&&
     migrationDigest(value[@"transactionSha256"])&&path(value[@"profilePath"])&&migrationDigest(value[@"profileSha256"])&&
     [digest([value[@"profilePath"] UTF8String]) isEqual:value[@"profileSha256"]]&&pattern(value[@"instance"],@"^prf_[A-Za-z0-9_-]{22}$")&&
     migrationIdentity(value[@"directory"],0700)&&migrationEvidence(value[@"evidence"])&&migrationFile(value[@"originalRecord"])&&
     migrationFile(value[@"convertedRecord"])&&migrationMarkerPair(value[@"originalMarker"],value[@"convertedMarker"],true,value[@"instance"])&&
-    pattern(value[@"bootSession"],@"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")&&process(value[@"writer"])&&
+    process(value[@"writer"])&&
     migrationDigest(value[@"sourceSha256"])&&migrationDigest(value[@"productSha256"])&&migrationDigest(value[@"candidateSha256"]);
 }
 inline bool migrationRelease(id value) {

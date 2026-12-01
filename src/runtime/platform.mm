@@ -361,7 +361,7 @@ static napi_value retireInstallerRollback(napi_env env,napi_callback_info info) 
 // native I/O job can block without keeping the CLI event loop alive past its
 // original cutoff; actual module/input/socket lifetime remains native-owned.
 struct CloseBudgetNative {
-  NSDictionary* issuer=nil; NSString* boot=nil; uint64_t received=0,grace=0,overall=0;
+  NSDictionary* issuer=nil; uint64_t received=0,grace=0,overall=0;
   bool used=false; std::atomic<bool> cancelled{false}; std::atomic<int> state{0};
   std::thread* worker=nullptr; std::thread* retirement=nullptr; std::atomic<int> retired{0};
   bool created=false,attributable=false; std::string leaf,filename; NSDictionary* attempt=nil;
@@ -424,8 +424,8 @@ static napi_value captureCloseBudget(napi_env env,napi_callback_info) {
   uint64_t received=continuousUs(); if(closeBudgetCaptured||!received) return fail(env); closeBudgetCaptured=true;
   @autoreleasepool { @try {
     auto* budget=new CloseBudgetNative; budget->received=received; budget->grace=received+5000000; budget->overall=received+8000000;
-    budget->issuer=arbol_attempt::processRecord(getpid()); budget->boot=arbol_exit::bootSession();
-    if(!budget->issuer||!budget->boot||!arbol_attempt::currentProcess(budget->issuer,true)) { delete budget; return fail(env); }
+    budget->issuer=arbol_attempt::processRecord(getpid());
+    if(!budget->issuer||!arbol_attempt::currentProcess(budget->issuer,true)) { delete budget; return fail(env); }
     closeBudgets.insert(budget); napi_value out,handle;
     if(napi_create_object(env,&out)!=napi_ok||napi_create_external(env,budget,nullptr,nullptr,&handle)!=napi_ok||
        !property(env,out,"handle",handle)||!budgetValue(env,out,budget->received,budget->grace,budget->overall)) return fail(env);
@@ -434,7 +434,7 @@ static napi_value captureCloseBudget(napi_env env,napi_callback_info) {
 }
 static bool closeStamp(CloseBudgetNative* budget,const std::string& leaf,const std::string& runtimeRaw,const std::string& requestId,int socket) {
   if(budget->cancelled.load(std::memory_order_acquire)||continuousUs()>=budget->grace||
-     ![budget->boot isEqual:arbol_exit::bootSession()]||!arbol_attempt::currentProcess(budget->issuer,true)) return false;
+     !arbol_attempt::currentProcess(budget->issuer,true)) return false;
   std::string filename="close-"+requestId+".json";
   arbol_attempt::Claim claim; std::string currentRaw; NSDictionary* current=nil;
   if(!claim.acquire(leaf+"/"+filename,std::min((double)budget->grace/1000,arbol_boundary::clockMs()+250))||!claim.read(currentRaw,current)||
@@ -450,7 +450,7 @@ static bool closeStamp(CloseBudgetNative* budget,const std::string& leaf,const s
   budget->created=true; budget->attributable=true; budget->createdFile=first; budget->leaf=claim.at.path; budget->filename=filename;
   budget->directory=claim.at.identity; budget->lock=claim.at.lockIdentity; budget->attempt=current;
   CloseCreatedCapture capture{budget,&file};
-  NSDictionary* value=@{@"format":@1,@"kind":@"management-close-budget",@"bootSession":budget->boot,
+  NSDictionary* value=@{@"format":@1,@"kind":@"management-close-budget",
     @"requestId":[NSString stringWithUTF8String:requestId.c_str()],@"issuer":budget->issuer,@"attempt":current,
     @"receivedUs":@(budget->received),@"graceUs":@(budget->grace),@"overallUs":@(budget->overall),@"file":arbol_exit::fileIdentity(first)};
   std::string raw=arbol_attempt::bytes(value); if(raw.empty()) return false; size_t at=0;
@@ -2149,9 +2149,9 @@ static napi_value consumeManagementClose(napi_env env,napi_callback_info info,bo
     std::string filename="close-"+request+".json";
     if(!arbol_exit::readNativeFile(claim.at.directory,filename,raw,file,arbol_attempt::limit)) return fail(env);
     NSDictionary* value=arbol_attempt::json(raw),*attempt=value[@"attempt"]; uint64_t received,grace,overall;
-    if(!arbol_attempt::keys(value,@[@"format",@"kind",@"bootSession",@"requestId",@"issuer",@"attempt",@"receivedUs",@"graceUs",@"overallUs",@"file"])||
+    if(!arbol_attempt::keys(value,@[@"format",@"kind",@"requestId",@"issuer",@"attempt",@"receivedUs",@"graceUs",@"overallUs",@"file"])||
        ![value[@"format"] isEqual:@1]||![value[@"kind"] isEqual:@"management-close-budget"]||
-       ![value[@"bootSession"] isEqual:c->finalization.value()[@"bootSession"]]||![value[@"requestId"] isEqual:[NSString stringWithUTF8String:request.c_str()]]||
+       ![value[@"requestId"] isEqual:[NSString stringWithUTF8String:request.c_str()]]||
        ![value[@"file"] isEqual:arbol_exit::fileIdentity(file)]||![value[@"issuer"] isEqual:peer]||!arbol_attempt::record(attempt)||
        !arbol_attempt::immutable(attempt,current)||![attempt[@"engine"] isEqual:current[@"engine"]]||![attempt[@"bootstrap"] isEqual:current[@"bootstrap"]]||
        !arbol_attempt::sameRuntimeBinding(attempt[@"runtime"],current[@"runtime"])||
@@ -2864,8 +2864,7 @@ static napi_value retainSharedProfileOwner(napi_env env,napi_callback_info info)
     if(!readyClaim(readyRaw,attempt)) return fail(env);
     NSDictionary* readyReference=sharedFamilyReadyClaim(attempt);
     if(!readyReference||![readyReference[@"digest"] isEqual:arbol_attempt::digest(readyRaw)]) return fail(env);
-    NSDictionary* group=@{@"bootSession":c->finalization.value()[@"bootSession"],
-      @"capabilityDigest":arbol_attempt::digest(c->finalization.raw()),
+    NSDictionary* group=@{@"capabilityDigest":arbol_attempt::digest(c->finalization.raw()),
       @"claim":readyReference,@"build":sharedFamilyBuild(attempt),
       @"profileOwner":arbol_boundary::capsuleLock(c->context.owner),
       @"receiptDirectory":c->finalization.value()[@"receiptDirectory"],
@@ -3403,13 +3402,13 @@ struct MigrationPublication {
       convertedMarker=@{@"identity":maintenanceIdentity(markerFile.identity),@"sha256":digest(markerFile.content),
         @"base64":[[NSData dataWithBytes:markerFile.content.data() length:markerFile.content.size()] base64EncodedStringWithOptions:0]};
     }
-    NSString* boot=bootSession(); NSDictionary* writer=processRecord(getpid()); if(!boot||!writer) return false;
+    NSDictionary* writer=processRecord(getpid()); if(!writer) return false;
     receipt=@{@"format":@1,@"kind":@"browser-profile-migration-receipt",@"attempt":request[@"attempt"],
       @"transactionSha256":request[@"transactionSha256"],@"profilePath":input[@"profile"],@"profileSha256":input[@"profilePathHash"],
       @"instance":entry[@"instance"],@"directory":entry[@"directory"],@"evidence":entry[@"evidence"],
       @"originalRecord":@{@"identity":entry[@"originalRecord"][@"identity"],@"sha256":entry[@"originalRecord"][@"sha256"]},
       @"convertedRecord":targetRecord().record(),@"originalMarker":entry[@"originalMarker"],@"convertedMarker":convertedMarker,
-      @"bootSession":boot,@"writer":writer,@"sourceSha256":transaction[@"sourceSha256"],@"productSha256":transaction[@"productSha256"],
+      @"writer":writer,@"sourceSha256":transaction[@"sourceSha256"],@"productSha256":transaction[@"productSha256"],
       @"candidateSha256":transaction[@"candidateSha256"]};
     return migrationReceipt(receipt)&&current();
   }
@@ -3772,7 +3771,7 @@ static NSDictionary* resolveSharedClosedClaim(NSString* state,NSDictionary* grou
   if(!arbol_exit::readNativeFile(family.fd,terminal.lastPathComponent.UTF8String,terminalRaw,terminalIdentity,arbol_exit::exitReceiptLimit)||
      ![digest(terminalRaw) isEqual:claim[@"terminal"][@"digest"]]) return nil;
   NSDictionary* receipt=arbol_exit::parseExitReceipt(terminalRaw);
-  if(![receipt[@"capabilityDigest"] isEqual:capabilityDigest]||![receipt[@"bootSession"] isEqual:group[@"bootSession"]]) return nil;
+  if(![receipt[@"capabilityDigest"] isEqual:capabilityDigest]) return nil;
   for(NSString* role in @[@"main",@"primary",@"custody"]) if(![receipt[role] isEqual:group[role]]) return nil;
   for(NSString* field in @[@"request",@"profilePathHash",@"profileInstance",@"build",@"sourceDigest",@"productDigest",@"candidateDigest"])
     if(![receipt[field] isEqual:claim[field]]) return nil;
@@ -3925,12 +3924,8 @@ static bool exitAllOriginalsGone(NSDictionary* capability,NSDictionary* proof,Ex
      ![proof[@"lastHolder"][@"session"] isEqual:capability[@"main"][@"session"]]||
      !(arbol_boundary::same(last,main)||arbol_boundary::same(last,primary)||arbol_boundary::same(last,custody))) return false;
   if(arbol_boundary::same(main,primary)||arbol_boundary::same(main,custody)||arbol_boundary::same(primary,custody)) return false;
-  NSString* boot=arbol_exit::bootSession();
-  if(!boot||!arbol_attempt::pattern(capability[@"bootSession"],@"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")) return false;
-  // Kernel boot-session change proves every identity in that earlier boot is
-  // gone. Within one boot the complete original-kernel query/reuse provider is
-  // mandatory, including the still-live identity captured by the last writer.
-  if(![boot isEqual:capability[@"bootSession"]]) return job.within();
+  // An original counts as gone only when its complete process record, the
+  // still-live identity captured by the last writer included, is absent.
   arbol_boundary::OriginalExit observations[4]; arbol_boundary::Identity originals[]={main,primary,custody,last};
   while(job.within()) {
     bool gone=true; for(unsigned i=0;i<4;++i) if(!observations[i].absent(originals[i])) gone=false;
@@ -3942,9 +3937,9 @@ static bool ordinaryExitStatus(uint64_t raw) {
   if(raw>INT_MAX) return false; int status=(int)raw; return WIFEXITED(status)&&WEXITSTATUS(status)==0;
 }
 static bool ordinaryReceipt(NSDictionary* ordinary,NSDictionary* storage,NSDictionary* capability,NSDictionary* activation) {
-  if(!arbol_attempt::keys(ordinary,@[@"format",@"kind",@"capabilityDigest",@"bootSession",@"attempt",@"runtime",@"profileDirectory",@"profileRecordDigest",@"main",@"primary",@"custody",@"lastHolder",@"marker",@"family",@"quiescence",@"shutdown",@"mainExit",@"peerExit",@"consent",@"deadlineUs",@"collectedUs",@"storageScope"])||
+  if(!arbol_exit::recordKeys(ordinary,@[@"format",@"kind",@"capabilityDigest",@"attempt",@"runtime",@"profileDirectory",@"profileRecordDigest",@"main",@"primary",@"custody",@"lastHolder",@"marker",@"family",@"quiescence",@"shutdown",@"mainExit",@"peerExit",@"consent",@"deadlineUs",@"collectedUs",@"storageScope"])||
      ![ordinary[@"format"] isEqual:@1]||![ordinary[@"kind"] isEqual:@"ordinary-post-exit"]||
-     ![ordinary[@"capabilityDigest"] isEqual:activation[@"capabilityDigest"]]||![ordinary[@"bootSession"] isEqual:capability[@"bootSession"]]||
+     ![ordinary[@"capabilityDigest"] isEqual:activation[@"capabilityDigest"]]||
      ![ordinary[@"profileDirectory"] isEqual:capability[@"profileDirectory"]]||![ordinary[@"profileRecordDigest"] isEqual:capability[@"profileRecordDigest"]]||
      ![ordinary[@"runtime"] isEqual:capability[@"runtime"]]||![ordinary[@"lastHolder"] isEqual:activation[@"lastHolder"]]||
      !arbol_attempt::record(ordinary[@"attempt"])||![ordinary[@"attempt"][@"phase"] isEqual:@"closing"]||
@@ -3996,7 +3991,7 @@ static bool verifyClosedReceipt(NSDictionary* closed,NSDictionary* __strong& cap
   if(!exitReceiptAt(path,raw,receipt,identity)||![arbol_attempt::digest(raw) isEqual:closed[@"terminal"][@"digest"]]) return false;
   bool clean=[path.lastPathComponent isEqual:@"activation.json"];
   if(clean) {
-    if(!arbol_attempt::keys(receipt,@[@"format",@"kind",@"bootSession",@"profileInstance",@"profilePathHash",@"request",@"build",@"sourceDigest",@"productDigest",@"candidateDigest",@"profileDirectory",@"capabilityDigest",@"marker",@"journal",@"main",@"primary",@"custody",@"lastHolder",@"deadlineUs"])||
+    if(!arbol_exit::recordKeys(receipt,@[@"format",@"kind",@"profileInstance",@"profilePathHash",@"request",@"build",@"sourceDigest",@"productDigest",@"candidateDigest",@"profileDirectory",@"capabilityDigest",@"marker",@"journal",@"main",@"primary",@"custody",@"lastHolder",@"deadlineUs"])||
        ![receipt[@"kind"] isEqual:@"activated-exit"]||!arbol_attempt::keys(receipt[@"journal"],@[@"path",@"identity",@"digest"])||
        ![receipt[@"journal"][@"path"] isEqual:[parent stringByAppendingPathComponent:@"proof.json"]]||
        !exitReceiptAt(receipt[@"journal"][@"path"],journalRaw,journal,journalIdentity)||
@@ -4007,7 +4002,7 @@ static bool verifyClosedReceipt(NSDictionary* closed,NSDictionary* __strong& cap
        ![journal[@"lastHolder"] isEqual:receipt[@"lastHolder"]]||![journal[@"capabilityDigest"] isEqual:receipt[@"capabilityDigest"]]) return false;
     capability=journal[@"capability"]; frontier=journal[@"ordinary"][@"family"];
   } else {
-    if(!arbol_attempt::keys(receipt,@[@"format",@"kind",@"disposition",@"bootSession",@"profileInstance",@"profilePathHash",@"profileDirectory",@"profileRecordDigest",@"request",@"build",@"sourceDigest",@"productDigest",@"candidateDigest",@"capability",@"capabilityDigest",@"attempt",@"runtime",@"main",@"primary",@"custody",@"lastHolder",@"lastRole",@"marker",@"family",@"nativeState",@"originalClose",@"observedUs",@"metadataDeadlineUs"])||
+    if(!arbol_exit::recordKeys(receipt,@[@"format",@"kind",@"disposition",@"profileInstance",@"profilePathHash",@"profileDirectory",@"profileRecordDigest",@"request",@"build",@"sourceDigest",@"productDigest",@"candidateDigest",@"capability",@"capabilityDigest",@"attempt",@"runtime",@"main",@"primary",@"custody",@"lastHolder",@"lastRole",@"marker",@"family",@"nativeState",@"originalClose",@"observedUs",@"metadataDeadlineUs"])||
        ![receipt[@"kind"] isEqual:@"terminal-exit"]||![receipt[@"disposition"] isEqual:@"dirty"]||
        !arbol_attempt::record(receipt[@"attempt"])||!arbol_attempt::immutable(receipt[@"attempt"],closed)||
        ![receipt[@"attempt"][@"engine"] isEqual:closed[@"engine"]]||![receipt[@"attempt"][@"bootstrap"] isEqual:closed[@"bootstrap"]]||
@@ -4040,7 +4035,7 @@ static bool verifyClosedReceipt(NSDictionary* closed,NSDictionary* __strong& cap
   }
   NSString* runtimeLeaf=sharedFamily?[NSString stringWithUTF8String:sharedFamilyRuntimeLeaf(closed[@"profilePathHash"]).c_str()]:job.input[@"runtimeLeaf"];
   NSDictionary* profileOwner=sharedFamily?sharedFamily[@"profileOwner"]:arbol_boundary::capsuleLock(job.owner);
-  if(!arbol_attempt::keys(capability,@[@"format",@"kind",@"bootSession",@"bundle",@"main",@"locks",@"attempt",@"attemptPath",@"profileDirectory",@"profileRecord",@"profileRecordDigest",@"directories",@"receiptDirectory",@"family",@"runtime",@"markerPath",@"prior"])||
+  if(!arbol_exit::recordKeys(capability,@[@"format",@"kind",@"bundle",@"main",@"locks",@"attempt",@"attemptPath",@"profileDirectory",@"profileRecord",@"profileRecordDigest",@"directories",@"receiptDirectory",@"family",@"runtime",@"markerPath",@"prior"])||
      ![capability[@"format"] isEqual:@1]||![capability[@"kind"] isEqual:@"host-finalization"]||
      !arbol_attempt::record(capability[@"attempt"])||!arbol_attempt::immutable(capability[@"attempt"],closed)||
      ![capability[@"attempt"][@"engine"] isEqual:closed[@"engine"]]||![capability[@"attempt"][@"bootstrap"] isEqual:closed[@"bootstrap"]]||
@@ -4049,7 +4044,7 @@ static bool verifyClosedReceipt(NSDictionary* closed,NSDictionary* __strong& cap
      ![capability[@"bundle"] isEqual:bundle]||![capability[@"markerPath"] isEqual:[profile stringByAppendingPathComponent:@"engine.json"]]||
      ![capability[@"locks"][@"owner"] isEqual:profileOwner]||
      !job.historicalBuildLock(capability[@"locks"][@"build"],proofBuild,closed)||
-     ![receipt[@"format"] isEqual:@1]||![receipt[@"bootSession"] isEqual:capability[@"bootSession"]]||
+     ![receipt[@"format"] isEqual:@1]||
      ![receipt[@"profileDirectory"] isEqual:capability[@"profileDirectory"]]||
      ![receipt[@"capabilityDigest"] isEqual:arbol_attempt::digest(arbol_attempt::bytes(capability))]) return false;
   for(NSString* key in @[@"profileInstance",@"profilePathHash",@"request",@"build",@"sourceDigest",@"productDigest",@"candidateDigest"])
@@ -4099,9 +4094,8 @@ static bool verifyUnusedReceipt(NSDictionary* closed,NSDictionary* __strong& rec
   std::string raw; struct stat identity{};
   if(![path isEqual:[parent stringByAppendingPathComponent:@"unused.json"]]||
      !exitReceiptAt(path,raw,receipt,identity)||![digest(raw) isEqual:closed[@"terminal"][@"digest"]]||
-     !keys(receipt,@[@"format",@"kind",@"bootSession",@"actorStage",@"actor",@"attempt",@"baseline",@"baselineDigest",@"bundle",@"locks",@"priorDataClaim",@"marker",@"nativeFacts",@"census",@"observedUs",@"metadataDeadlineUs",@"originalAdmissionExpiryUs"])||
+     !arbol_exit::recordKeys(receipt,@[@"format",@"kind",@"actorStage",@"actor",@"attempt",@"baseline",@"baselineDigest",@"bundle",@"locks",@"priorDataClaim",@"marker",@"nativeFacts",@"census",@"observedUs",@"metadataDeadlineUs",@"originalAdmissionExpiryUs"])||
      ![receipt[@"format"] isEqual:@1]||![receipt[@"kind"] isEqual:@"unused-host-terminal"]||
-     !pattern(receipt[@"bootSession"],@"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")||
      ![receipt[@"bundle"] isEqual:[NSString stringWithUTF8String:layout.bundle.c_str()]]||
      (!job.migrated&&![receipt[@"bundle"] isEqual:job.input[@"bundle"]])||
      !keys(receipt[@"locks"],@[@"build",@"owner"])||
@@ -4152,9 +4146,7 @@ static bool verifyUnusedReceipt(NSDictionary* closed,NSDictionary* __strong& rec
      (!record(data)||![data[@"phase"] isEqual:@"closed"]||![data[@"profile"] isEqual:closed[@"profile"]]||
       ![data[@"profileInstance"] isEqual:closed[@"profileInstance"]]||![data[@"profilePathHash"] isEqual:closed[@"profilePathHash"]]||
       ![@[@"activation.json",@"terminal.json"] containsObject:[data[@"terminal"][@"path"] lastPathComponent]]))) return false;
-  NSString* boot=arbol_exit::bootSession(); if(!boot) return false;
   if(job.qualificationProofCapture) job.qualificationProofCapture->files.emplace_back(path.fileSystemRepresentation,identity);
-  if(![boot isEqual:receipt[@"bootSession"]]) return job.within();
   // The full original identity is queried later, independently of the writer's
   // live self observation. PID absence alone is never accepted.
   arbol_boundary::Identity original;
@@ -4567,7 +4559,7 @@ static bool inspectSharedFamilyExit(ExitInspection& job) {
      ![ownership[@"format"] isEqual:@1]||![ownership[@"kind"] isEqual:@"shared-profile-owner"]||
      ![ownership[@"profilePathHash"] isEqual:hash]) return false;
   NSDictionary* group=ownership[@"group"],*storage=ownership[@"storage"];
-  if(!keys(group,@[@"bootSession",@"capabilityDigest",@"claim",@"build",@"profileOwner",@"receiptDirectory",@"main",@"primary",@"custody"])||
+  if(!arbol_exit::recordKeys(group,@[@"capabilityDigest",@"claim",@"build",@"profileOwner",@"receiptDirectory",@"main",@"primary",@"custody"])||
      ![storage isKindOfClass:NSDictionary.class]||![storage[@"profile"] isEqual:profile]||
      !keys(storage[@"request"],@[@"id",@"instance",@"device",@"inode"])||
      ![storage[@"request"][@"instance"] isEqual:input[@"profileInstance"]]) return false;
@@ -5128,7 +5120,7 @@ static bool inspectExit(ExitInspection& job) {
     if(fstatat(directory.fd,"shared-family.json",&named,AT_SYMLINK_NOFOLLOW)) return errno==ENOENT&&directory.current();
     NSDictionary* ready=sharedFamilyReadyClaim(closed);
     if(!ready) return false;
-    NSDictionary* group=@{@"claim":ready,@"build":sharedFamilyBuild(closed),@"bootSession":receipt[@"bootSession"],
+    NSDictionary* group=@{@"claim":ready,@"build":sharedFamilyBuild(closed),
       @"capabilityDigest":receipt[@"capabilityDigest"],@"main":receipt[@"main"],@"primary":receipt[@"primary"],@"custody":receipt[@"custody"]};
     return job.within()&&[resolveSharedClosedClaim(state,group,job.deadline) isEqual:closed]&&
       retainImmutableExitRecord(directory,"closed-claim.json",bytes(closed),job.deadline)&&
