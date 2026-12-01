@@ -556,7 +556,9 @@ inline bool physicalFuturePath(const std::string& value, std::string& out) {
 inline bool isolatedFromInstallation(const std::string& fixture) {
   NSString* home = physicalAccountHome(); if (!home) return false;
   for (NSString* component in @[@ARBOL_INSTALLATION_ROOT, @ARBOL_INSTALLATION_BUILDS,
-      @ARBOL_INSTALLATION_PAYLOADS, @ARBOL_INSTALLATION_STABLE_BUILDS, @ARBOL_INSTALLATION_STABLE_USES,
+      @ARBOL_INSTALLATION_PAYLOADS, @ARBOL_INSTALLATION_APPLICATION, @ARBOL_INSTALLATION_COMMANDS,
+      @ARBOL_INSTALLATION_STABLE_BUILDS, @ARBOL_INSTALLATION_STABLE_USES,
+      // Retired places, protected until delivery archives them (ARC-5.15).
       @".local/lib/sylvan-stack/arbol-browser", @"Applications/Arbol Browser"]) {
     std::string installed = [home stringByAppendingPathComponent:component].fileSystemRepresentation, resolved;
     if (!physicalFuturePath(installed,resolved) || overlaps(fixture,installed) || overlaps(fixture,resolved)) return false;

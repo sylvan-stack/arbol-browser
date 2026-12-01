@@ -201,7 +201,7 @@ export async function assertHostIsolation(buildRoot, stateRoot, output) {
   if (output !== undefined) {
     if (resolve(output) !== output || await protectedPath(output) !== output) fail('Staging output must be physical');
     protectedRoots.push(await realpath(root), buildRoot, stateRoot,
-      await protectedPath(join(home, 'Applications', 'Arbol Browser')));
+      await protectedPath(join(home, ...installation.application)), await protectedPath(join(home, ...installation.commands)));
     // A prospective leaf has no inode yet. Conservatively compare spellings
     // that can refer to the same path on macOS volumes that fold case or Unicode.
     const comparable = path => path.normalize('NFC').toLowerCase();

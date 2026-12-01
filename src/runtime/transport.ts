@@ -3,6 +3,7 @@ import { constants, closeSync, fstatSync, lstatSync, openSync, readSync, realpat
 import { chmod, lstat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import installation from './installation-paths.json' with { type: 'json' };
 import type { Contract, ContractTypes } from '../contracts/generated.js';
 import { validator, bundles } from '../contracts/schema.js';
 import { BrowserFailure, unavailable, publicFailure, type BrowserError } from '../contracts/errors.js';
@@ -119,15 +120,15 @@ function readBackendRecord(path: string, maximum: number, writable: number): str
 }
 
 function assertSeqoyaBackend(platform: PlatformPort, home: string, runtime: string, socket: ProcessIdentity): void {
-  const stable = join(home, '.local/lib/sylvan-stack/arbol/stable/arbol');
-  const launcher = join(home, 'Applications/Arbol/bin/arbol');
+  const stable = join(home, ...installation.payloads, 'arbol');
+  const launcher = join(home, ...installation.commands, 'arbol');
   const selections = readBackendRecord(launcher, 16_384, 0o022).split('\n').filter(line => line.startsWith('# stable-payload '));
   if (selections.length !== 1) throw unavailable('browser');
   const selected = selections[0]!.slice('# stable-payload '.length);
   const build = selected.slice(stable.length + 1);
   if (!/^[1-9a-f][0-9a-f]{0,15}$/.test(build) || selected !== join(stable, build) || realpathSync(selected) !== selected)
     throw unavailable('browser');
-  const record: unknown = JSON.parse(readBackendRecord(join(home, 'Builds/registries/arbol/arbol', build, 'build.json'), 16_384, 0o077));
+  const record: unknown = JSON.parse(readBackendRecord(join(home, ...installation.builds, 'arbol', build, 'build.json'), 16_384, 0o077));
   if (!plain(record) || record.component !== 'arbol' || record.build !== build || record.status !== 'working' ||
       record.installationLayout !== 2 || typeof record.promotedAt !== 'string') throw unavailable('browser');
   const lockPath = join(runtime, 'backend.lock');
@@ -139,8 +140,8 @@ function assertSeqoyaBackend(platform: PlatformPort, home: string, runtime: stri
 
 function assertSeqoyaOpenClient(platform: PlatformPort, identity: ProcessIdentity, build: string): void {
   const home = homedir(), runtime = join(home, '.arbol', 'runtime');
-  const browser = join(home, 'Applications', 'Arbol Browser');
-  const engine = join(browser, '.mounted', 'arbol-browser', build, 'app', 'ArbolBrowser.app',
+  const browser = join(home, ...installation.application);
+  const engine = join(home, ...installation.stableBuilds, build, 'app', 'ArbolBrowser.app',
     'Contents', 'Resources', 'browser', 'runtime', 'Electron.app', 'Contents', 'MacOS', 'Electron');
   const client = platform.processProvenance(identity.pid);
   if (!client || !sameProcess(client, identity) || client.executable !== engine || client.session !== client.group ||
