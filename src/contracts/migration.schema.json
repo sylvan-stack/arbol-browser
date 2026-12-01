@@ -730,6 +730,7 @@
           ]
         },
         "bootSession": {
+          "description": "Retired machine-session field. Only receipts written before 1 December 2026 carry it; readers accept it only to settle them (BRW-4.21).",
           "type": "string",
           "maxLength": 128
         },
@@ -760,7 +761,6 @@
         "convertedRecord",
         "originalMarker",
         "convertedMarker",
-        "bootSession",
         "writer",
         "sourceSha256",
         "productSha256",
