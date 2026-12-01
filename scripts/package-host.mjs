@@ -639,7 +639,7 @@ export const preservedStockArchive = '/Users/msix/Builds/sylvan-stack/arbol-brow
  * environment metadata. Does not select, activate or mark a Build working. */
 
 // This isolated adapter creates no production installation policy. ABR-24 owns
-// installation/remount after reboot, final image protection/notarization and
+// installation/remount at login, final image protection/notarization and
 // exclusive guarded unmount/pruning before release. Successful volumes remain
 // mounted for the real host lifetime; no process or candidate starts here.
 const imageKernelScript = String.raw`ObjC.import('Foundation');
