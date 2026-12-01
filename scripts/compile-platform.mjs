@@ -23,10 +23,9 @@ const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 async function installationInput() {
   const bytes = await readFile(join(root, installationSource));
   const layout = JSON.parse(bytes);
-  const flags = ['root', 'builds', 'payloads', 'browser', 'stableBuilds', 'stableUses'].map(name => {
+  const flags = ['root', 'builds', 'payloads', 'browser', 'application', 'commands', 'stableBuilds', 'stableUses'].map(name => {
     const parts = Array.isArray(layout[name]) ? layout[name] : [layout[name]];
-    if (!parts.length || parts.some(part => typeof part !== 'string' ||
-        (!/^\.?[a-z][a-z0-9-]*$/i.test(part) && !(name === 'stableBuilds' && part === 'Arbol Browser'))))
+    if (!parts.length || parts.some(part => typeof part !== 'string' || !/^\.?[a-z][a-z0-9-]*$/i.test(part)))
       throw new Error('Invalid installation directory component');
     const macro = name.replace(/[A-Z]/g, letter => '_' + letter).toUpperCase();
     return `-DARBOL_INSTALLATION_${macro}=${JSON.stringify(parts.join('/'))}`;
