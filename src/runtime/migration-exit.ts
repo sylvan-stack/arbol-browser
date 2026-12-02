@@ -13,38 +13,44 @@ import { acquireBuildLease, maintenanceBuildLease, withBuildLockForCustody, with
   type BuildLease, type MaintenanceBuildLease } from './build-lease.js';
 import { claimedLayout, type BuildSelection } from './selection.js';
 import { closedCandidate, mountRetainedImage } from './exit.js';
+import { legacyRuntimeLeaf, runtimeParents } from './instance.js';
 import type { LaunchAttempt } from './process.js';
 
 const stamp = (value: BigIntStats): string => [value.dev, value.ino, value.mode, value.uid, value.gid,
   value.nlink, value.size, value.mtimeNs, value.ctimeNs, value.birthtimeNs].join(':');
 const nodeIdentity = (value: BigIntStats): string => [value.dev, value.ino, value.uid, value.mode].join(':');
-/** Exact system temporary namespace. Observe absence without creating either
- * private parent or leaf; no ordinary runtime/profile reader is called. */
+/** The runtime folder in `~/.arbol/runtime/browser/` (BRW-D49). Observe absence
+ * without creating any folder; no ordinary runtime/profile reader is called. A
+ * profile whose claim still lies only in the recorded /tmp folder of a Build
+ * before BRW-D49 is refused until it is carried over. */
 async function migrationRuntime(path: string): Promise<{ hash: string; leaf: string; exists: boolean; assert(): Promise<void> }> {
   const hash = createHash('sha256').update(path, 'utf8').digest('hex');
-  const parent = `/private/tmp/ab-${ownerUid()}`, leaf = join(parent, hash.slice(0, 32));
+  const { arbol, runtime, parent } = runtimeParents(), leaf = join(parent, hash.slice(0, 32));
   const observe = async (): Promise<string[]> => {
-    const system = await lstat('/private/tmp', { bigint: true });
-    if (await realpath('/tmp') !== '/private/tmp' || !system.isDirectory() || system.uid !== 0n ||
-        (system.mode & 0o7777n) !== 0o1777n) throw profileUnavailable();
-    const result = [nodeIdentity(system)];
-    for (const name of [parent, leaf]) {
+    const result: string[] = [];
+    for (const name of [arbol, runtime, parent, leaf]) {
       let stat: BigIntStats;
       try { stat = await lstat(name, { bigint: true }); }
-      catch (error) { if (!missing(error)) throw profileUnavailable(); result.push('absent'); continue; }
-      if (!stat.isDirectory() || stat.uid !== BigInt(ownerUid()) || (stat.mode & 0o7777n) !== 0o700n ||
+      catch (error) { if (!missing(error) || name === arbol) throw profileUnavailable(); result.push('absent'); continue; }
+      const exact = name === parent || name === leaf;
+      if (!stat.isDirectory() || stat.uid !== BigInt(ownerUid()) || (exact ? (stat.mode & 0o7777n) !== 0o700n : (stat.mode & 0o077n) !== 0n) ||
           await realpath(name) !== name || result.includes('absent')) throw profileUnavailable();
       result.push(nodeIdentity(stat));
     }
     return result;
   };
   const original = await observe();
-  return Object.freeze({ hash, leaf, exists: original[2] !== 'absent', async assert() {
+  const exists = original[3] !== 'absent';
+  if (!exists) {
+    try { await lstat(join(legacyRuntimeLeaf(hash), 'claim.json')); throw profileUnavailable(); }
+    catch (error) { if (!missing(error)) throw error; }
+  }
+  return Object.freeze({ hash, leaf, exists, async assert() {
     if ((await observe()).join('|') !== original.join('|')) throw profileUnavailable();
   } });
 }
 /** The runtime's ancestry is checked by migrationRuntime, including the one
- * specified sticky system directory. Read only the management Claim, no lock
+ * owner-only `~/.arbol` folders. Read only the management Claim, no lock
  * creation. Native inspection later acquires and rechecks the genuine Claim. */
 async function runtimeClaim(leaf: string): Promise<unknown | null> {
   const path = join(leaf, 'claim.json');

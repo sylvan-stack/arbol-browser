@@ -1,11 +1,11 @@
 import { lstat, opendir, rm } from 'node:fs/promises';
 import { createHash, randomBytes } from 'node:crypto';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { BrowserFailure } from '../contracts/errors.js';
 import { validator } from '../contracts/schema.js';
 import type { ProfilePort } from '../runtime/ports.js';
 import { loadPlatform, type PlatformPort } from '../runtime/platform.js';
-import { originalAlive, readRuntime, runtimeLocation } from '../runtime/instance.js';
+import { legacyRuntimeLeaf, originalAlive, readRuntime, runtimeLocation, runtimeParents } from '../runtime/instance.js';
 import { createProfile, managedProfiles } from './create.js';
 import { registryLock, ownerLock, lockDeadline, type OwnerLease, type RegistryLease } from './locking.js';
 import { readProfile, assertProfile, readJson, type ProfileSnapshot } from './records.js';
@@ -37,13 +37,14 @@ export async function hasRetainedProfileLock(profile: ProfileSnapshot, platform:
 async function noRuntimeFootprint(profile: ProfileSnapshot): Promise<void> {
   // Listing does not read engine.json, cookies, storage or page content.
   if (await statOrAbsent(profile.paths.engine)) throw profileUnavailable();
-  const parent = `/tmp/ab-${ownerUid()}`;
   const hash = createHash('sha256').update(profile.paths.root, 'utf8').digest('hex');
-  const parentStat = await statOrAbsent(parent);
-  if (parentStat) {
+  // Any existing runtime leaf, in the current place or the recorded /tmp place
+  // of Builds before BRW-D49, needs ABR-3's complete verified process authority.
+  for (const parent of [runtimeParents().parent, dirname(legacyRuntimeLeaf(hash))]) {
+    const parentStat = await statOrAbsent(parent);
+    if (!parentStat) continue;
     if (!parentStat.isDirectory() || parentStat.uid !== ownerUid() || (parentStat.mode & 0o7777) !== 0o700)
       throw profileUnavailable();
-    // Any existing runtime leaf needs ABR-3's complete verified process authority.
     if (await statOrAbsent(join(parent, hash.slice(0, 32)))) throw profileUnavailable();
     if (!sameIdentity(identity(await lstat(parent)), identity(parentStat))) throw profileUnavailable();
   }

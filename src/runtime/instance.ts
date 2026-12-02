@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { lstatSync, realpathSync } from 'node:fs';
 import { lstat, mkdir, realpath, rename, unlink } from 'node:fs/promises';
+import { userInfo } from 'node:os';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { setTimeout } from 'node:timers/promises';
@@ -43,15 +44,36 @@ function privateDirectorySync(path: string): Identity {
   if (!st.isDirectory() || st.uid !== ownerUid() || (st.mode & 0o7777) !== 0o700) throw profileUnavailable();
   return identity(st);
 }
-/** /tmp is Darwin's specified system alias, not an arbitrary accepted symlink.
- * All browser-owned descendants are checked with lstat and retained identities. */
+/** The account's canonical home and its owner-only `~/.arbol` and `~/.arbol/runtime`
+ * folders (ARC-5). The Browser's runtime folders live in `~/.arbol/runtime/browser/`,
+ * out of reach of the macOS /tmp cleaner (BRW-D49). */
+export function runtimeParents(): { arbol: string; runtime: string; parent: string } {
+  const account = userInfo();
+  if (account.uid !== ownerUid() || !account.homedir.startsWith('/') || realpathSync(account.homedir) !== account.homedir)
+    throw profileUnavailable();
+  const arbol = join(account.homedir, '.arbol'), runtime = join(arbol, 'runtime');
+  return { arbol, runtime, parent: join(runtime, 'browser') };
+}
+/** The run's recorded /tmp claim path of a Build before BRW-D49, for the same profile hash. */
+export function legacyRuntimeLeaf(hash: string): string { return `/private/tmp/ab-${ownerUid()}/${hash.slice(0, 32)}`; }
+async function ownerOnlyFolder(path: string, create: boolean): Promise<boolean> {
+  let st = await statOrAbsent(path);
+  if (!st) {
+    if (!create) return false;
+    try { await mkdir(path, { mode: 0o700 }); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+    st = await lstat(path);
+  }
+  if (!st.isDirectory() || st.uid !== ownerUid() || (st.mode & 0o077) || await realpath(path) !== path) throw profileUnavailable();
+  return true;
+}
+/** All browser-owned descendants are checked with lstat and retained identities. */
 export async function runtimeLocation(profile: ProfileSnapshot, create = false): Promise<RuntimeLocation | undefined> {
   await assertProfile(profile);
-  const tmp = await realpath('/tmp'), tmpStat = await lstat(tmp);
-  if (tmp !== '/private/tmp' || !tmpStat.isDirectory() || tmpStat.uid !== 0 || (tmpStat.mode & 0o1777) !== 0o1777)
-    throw profileUnavailable();
+  const { arbol, runtime, parent } = runtimeParents();
+  for (const folder of [arbol, runtime]) if (!await ownerOnlyFolder(folder, create && folder === runtime)) return undefined;
   const hash = createHash('sha256').update(profile.paths.root, 'utf8').digest('hex');
-  const parent = `/tmp/ab-${ownerUid()}`, leaf = join(parent, hash.slice(0, 32));
+  const leaf = join(parent, hash.slice(0, 32));
   for (const path of [parent, leaf]) {
     if (!await statOrAbsent(path)) {
       if (!create) return undefined;
@@ -59,6 +81,7 @@ export async function runtimeLocation(profile: ProfileSnapshot, create = false):
       catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
     }
     await privateDirectory(path);
+    if (await realpath(path) !== path) throw profileUnavailable();
   }
   const parentIdentity = await privateDirectory(parent), leafIdentity = await privateDirectory(leaf);
   const agent = join(leaf, 'agent.sock'), management = join(leaf, 'manage.sock');
@@ -66,13 +89,13 @@ export async function runtimeLocation(profile: ProfileSnapshot, create = false):
   const location: RuntimeLocation = Object.freeze({ profile, parent, leaf, hash, agent, management,
     record: join(leaf, 'runtime.json'), async assert() {
       if (!sameIdentity(parentIdentity, await privateDirectory(parent)) ||
-          !sameIdentity(leafIdentity, await privateDirectory(leaf)) || await realpath('/tmp') !== tmp)
+          !sameIdentity(leafIdentity, await privateDirectory(leaf)) || await realpath(leaf) !== leaf)
         throw profileUnavailable();
       await assertProfile(profile);
     },
     assertSync() {
       if (!sameIdentity(parentIdentity, privateDirectorySync(parent)) ||
-          !sameIdentity(leafIdentity, privateDirectorySync(leaf)) || realpathSync('/tmp') !== tmp)
+          !sameIdentity(leafIdentity, privateDirectorySync(leaf)) || realpathSync(leaf) !== leaf)
         throw profileUnavailable();
       assertProfileSync(profile);
     },

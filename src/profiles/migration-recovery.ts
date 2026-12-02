@@ -6,12 +6,13 @@ import type { Contract } from '../contracts/generated.js';
 import { validator } from '../contracts/schema.js';
 import { assertMigrationCommittedValidation, type HeldLock, type MigrationCompletionEvidence, type NativeMigrationProgressInput } from '../runtime/platform.js';
 import { closedCandidate } from '../runtime/exit.js';
+import { runtimeParents } from '../runtime/instance.js';
 import { acquireMigrationOwner, migrationDirectory, migrationIdentity, migrationValue, readMigrationFile, sameMigrationFile,
   sameMigrationIdentity, withMigrationOwner, type MigrationOwner, type MigrationContent, type MigrationFile } from './migration-owner.js';
 import { assertMigrationTransaction, migrationAbsent, migrationTime, verifyMigrationArchive, type MigrationTransaction } from './migration-transaction.js';
 import { assertMigrationProfile, assertConvertedMigrationProfile, cleanMigrationStaging, publishMigrationCommitted,
   publishMigrationCompletion, publishMigrationProfile, readMigrationStage } from './migration-publish.js';
-import { missing, ownerUid, profileId, profileUnavailable } from './paths.js';
+import { missing, profileId, profileUnavailable } from './paths.js';
 
 type Entry = Readonly<Contract<'migration.ProfileEntry'>>;
 type Staged = Readonly<Contract<'migration.Staged'>>;
@@ -87,7 +88,7 @@ async function receiptInput(transaction: MigrationTransaction, item: RecoveryPro
   const unused = closed && basename(closed.terminal!.path) === 'unused.json';
   if (data && basename(data.terminal!.path) === 'unused.json') throw profileUnavailable();
   return Object.freeze({ format: 1, mode: 'migrate-receipt-progress', profile: owner.path, profileInstance: owner.instance,
-    profilePathHash: entry.pathSha256, runtimeLeaf: `/private/tmp/ab-${ownerUid()}/${entry.pathSha256.slice(0, 32)}`,
+    profilePathHash: entry.pathSha256, runtimeLeaf: join(runtimeParents().parent, entry.pathSha256.slice(0, 32)),
     bundle: transaction.admission.custody.facts.bundle, attempt: closed, dataAttempt: unused ? data : null, previous: null,
     migration: Object.freeze({ attempt: transaction.value.attempt, transactionSha256: transaction.file.sha256 }) });
 }

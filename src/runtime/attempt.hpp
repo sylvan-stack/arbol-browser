@@ -1168,17 +1168,32 @@ struct Location {
   Location() = default; Location(const Location&) = delete; Location& operator=(const Location&) = delete;
   ~Location() { if (directory >= 0) close(directory); } // directory only; never owns the borrowed lock
 };
+// Each profile's runtime folder is `~/.arbol/runtime/browser/<hash>` (BRW-D49),
+// out of reach of the macOS /tmp cleaner. `~/.arbol` and `~/.arbol/runtime` are
+// the owner's with no group or other access; `browser` and the leaf are 0700.
+inline std::string runtimeParent() {
+  const std::string home = arbol_boundary::appHome();
+  return home.empty() ? std::string{} : home + "/.arbol/runtime/browser";
+}
+// The claim path a run of a Build before BRW-D49 recorded for the same profile hash.
+inline std::string legacyRuntimeLeaf(const std::string& leafName) {
+  return "/private/tmp/ab-" + std::to_string(geteuid()) + "/" + leafName;
+}
+inline bool ownerOnlyFolder(const std::string& path, bool exact) {
+  struct stat st{};
+  return !lstat(path.c_str(),&st) && S_ISDIR(st.st_mode) && st.st_uid == geteuid() &&
+    (exact ? (st.st_mode & 07777) == 0700 : !(st.st_mode & 0077));
+}
 inline bool location(const std::string& lockPath, int lockFd, Location& out) {
   size_t slash = lockPath.rfind('/'); if (slash == std::string::npos || lockPath.substr(slash+1) != "claim.lock") return false;
   std::string lexical = lockPath.substr(0,slash); char physical[PATH_MAX]{};
   if (!realpath(lexical.c_str(),physical)) return false; out.path = physical;
-  std::string prefix = "/private/tmp/ab-" + std::to_string(geteuid()) + "/";
-  if (out.path.rfind(prefix,0) || out.path.size() != prefix.size()+32) return false;
+  const std::string parentPath = runtimeParent(); if (parentPath.empty()) return false;
+  std::string prefix = parentPath + "/";
+  if (out.path.rfind(prefix,0) || out.path.size() != prefix.size()+32 || lexical != out.path) return false;
   for (char ch : out.path.substr(prefix.size())) if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'))) return false;
-  if (lexical != out.path && lexical != "/tmp/" + out.path.substr(std::string("/private/tmp/").size())) return false;
-  struct stat system{},parent{}; std::string parentPath = out.path.substr(0,out.path.rfind('/'));
-  if (lstat("/private/tmp",&system) || !S_ISDIR(system.st_mode) || system.st_uid != 0 || (system.st_mode & 01777) != 01777 ||
-      lstat(parentPath.c_str(),&parent) || !S_ISDIR(parent.st_mode) || parent.st_uid != geteuid() || (parent.st_mode & 07777) != 0700) return false;
+  const std::string runtime = parentPath.substr(0,parentPath.rfind('/')), arbol = runtime.substr(0,runtime.rfind('/'));
+  if (!ownerOnlyFolder(arbol,false) || !ownerOnlyFolder(runtime,false) || !ownerOnlyFolder(parentPath,true)) return false;
   out.directory = open(out.path.c_str(),O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
   if (out.directory < 0) return false;
   struct stat named{};
@@ -1289,7 +1304,7 @@ struct Claim {
 };
 inline bool launchRequest(const Claim& claim, const std::string& requestPath, NSDictionary* attempt) {
   std::string filename = "launch-" + std::string([attempt[@"request"] UTF8String]) + ".json";
-  if (requestPath != claim.at.path + "/" + filename && requestPath != "/tmp/" + claim.at.path.substr(13) + "/" + filename) return false;
+  if (requestPath != claim.at.path + "/" + filename) return false;
   std::string raw; bool absent;
   if (!readAt(claim.at.directory,filename,raw,absent) || absent) return false;
   NSDictionary* request = json(raw); NSDictionary* selection = request[@"selection"];

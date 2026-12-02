@@ -3681,41 +3681,48 @@ struct MigrationObservation {
       emptyNativeDirectory([job.input[@"profile"] stringByAppendingPathComponent:@"userData"]) && current() && job.within();
   }
 };
+// A profile's absent runtime folder under `~/.arbol/runtime/browser/` (BRW-D49),
+// observed without creating anything: `~/.arbol` is held open, and each of
+// `runtime`, `browser` and the leaf is either absent (with all below it) or a
+// held owner-only folder. current() rechecks the same chain.
 struct MissingMigrationRuntime {
-  int temporary = -1, parent = -1; struct stat temporaryIdentity{}, parentIdentity{};
-  std::string rootName, leafName;
-  bool parentAbsent = false;
-  ~MissingMigrationRuntime() { if (parent >= 0) close(parent); if (temporary >= 0) close(temporary); }
+  int arbol = -1, runtime = -1, parent = -1; struct stat arbolIdentity{}, runtimeIdentity{}, parentIdentity{};
+  std::string arbolPath, leafName;
+  bool runtimeAbsent = false, parentAbsent = false;
+  ~MissingMigrationRuntime() { if (parent >= 0) close(parent); if (runtime >= 0) close(runtime); if (arbol >= 0) close(arbol); }
+  static bool same(int fd,const struct stat& held,const std::string& path,bool exact) {
+    struct stat value{},named{}; char actual[PATH_MAX]{};
+    return fd>=0 && !fstat(fd,&value) && !lstat(path.c_str(),&named) && S_ISDIR(value.st_mode) && value.st_uid==geteuid() &&
+      (exact?(value.st_mode&07777)==0700:!(value.st_mode&0077)) && value.st_dev==held.st_dev && value.st_ino==held.st_ino &&
+      value.st_dev==named.st_dev && value.st_ino==named.st_ino && value.st_mode==named.st_mode && value.st_uid==named.st_uid &&
+      !fcntl(fd,F_GETPATH,actual) && std::string(actual)==path;
+  }
+  static bool missing(int fd,const char* name) { struct stat value{}; errno=0; return fstatat(fd,name,&value,AT_SYMLINK_NOFOLLOW)<0 && errno==ENOENT; }
   bool current() const {
-    struct stat value{};
-    struct stat named{};
-    if (temporary<0 || fstat(temporary,&value) || lstat("/private/tmp",&named) || !S_ISDIR(value.st_mode) ||
-        value.st_uid!=0 || (value.st_mode&07777)!=01777 || value.st_dev!=temporaryIdentity.st_dev ||
-        value.st_ino!=temporaryIdentity.st_ino || value.st_dev!=named.st_dev || value.st_ino!=named.st_ino ||
-        value.st_uid!=named.st_uid || value.st_mode!=named.st_mode) return false;
-    errno=0;
-    if (parentAbsent) return fstatat(temporary,rootName.c_str(),&value,AT_SYMLINK_NOFOLLOW)<0 && errno==ENOENT;
-    char actual[PATH_MAX]{};
-    if (parent<0 || fstat(parent,&value) || fstatat(temporary,rootName.c_str(),&named,AT_SYMLINK_NOFOLLOW) ||
-        !S_ISDIR(value.st_mode) || !S_ISDIR(named.st_mode) || value.st_uid!=geteuid() || (value.st_mode&07777)!=0700 ||
-        value.st_dev!=parentIdentity.st_dev || value.st_ino!=parentIdentity.st_ino || value.st_dev!=named.st_dev || value.st_ino!=named.st_ino ||
-        value.st_mode!=named.st_mode || value.st_uid!=named.st_uid ||
-        fcntl(parent,F_GETPATH,actual) || std::string(actual)!="/private/tmp/"+rootName) return false;
-    errno=0; return fstatat(parent,leafName.c_str(),&value,AT_SYMLINK_NOFOLLOW)<0 && errno==ENOENT;
+    if (!same(arbol,arbolIdentity,arbolPath,false)) return false;
+    if (runtimeAbsent) return missing(arbol,"runtime");
+    if (!same(runtime,runtimeIdentity,arbolPath+"/runtime",false)) return false;
+    if (parentAbsent) return missing(runtime,"browser");
+    return same(parent,parentIdentity,arbolPath+"/runtime/browser",true) && missing(parent,leafName.c_str());
   }
   bool capture(NSString* leaf, NSString* hash) {
-    rootName="ab-"+std::to_string(geteuid()); leafName=[[hash substringToIndex:32] UTF8String];
-    const std::string expected="/private/tmp/"+rootName+"/"+leafName;
-    if (![leaf isEqual:[NSString stringWithUTF8String:expected.c_str()]]) return false;
-    temporary=open("/private/tmp",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
-    struct stat root{};
-    if (temporary<0 || fstat(temporary,&temporaryIdentity) || !arbol_boundary::canonical("/private/tmp")) return false;
+    const std::string parentPath=arbol_attempt::runtimeParent(); if (parentPath.empty()) return false;
+    arbolPath=parentPath.substr(0,parentPath.size()-std::string("/runtime/browser").size());
+    leafName=[[hash substringToIndex:32] UTF8String];
+    if (![leaf isEqual:[NSString stringWithUTF8String:(parentPath+"/"+leafName).c_str()]]) return false;
+    // A claim still only in the recorded /tmp folder must be carried over first.
+    struct stat legacy{}; errno=0;
+    if (!lstat((arbol_attempt::legacyRuntimeLeaf(leafName)+"/claim.json").c_str(),&legacy) || errno!=ENOENT) return false;
+    arbol=open(arbolPath.c_str(),O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if (arbol<0 || fstat(arbol,&arbolIdentity) || !arbol_boundary::canonical(arbolPath)) return false;
+    struct stat named{}; errno=0;
+    if (fstatat(arbol,"runtime",&named,AT_SYMLINK_NOFOLLOW)) { if(errno!=ENOENT) return false; runtimeAbsent=true; return current(); }
+    runtime=openat(arbol,"runtime",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if (runtime<0 || fstat(runtime,&runtimeIdentity)) return false;
     errno=0;
-    if (fstatat(temporary,rootName.c_str(),&root,AT_SYMLINK_NOFOLLOW)) { if(errno!=ENOENT) return false; parentAbsent=true; }
-    else {
-      parent=openat(temporary,rootName.c_str(),O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
-      if (parent<0 || fstat(parent,&parentIdentity)) return false;
-    }
+    if (fstatat(runtime,"browser",&named,AT_SYMLINK_NOFOLLOW)) { if(errno!=ENOENT) return false; parentAbsent=true; return current(); }
+    parent=openat(runtime,"browser",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if (parent<0 || fstat(parent,&parentIdentity)) return false;
     return current();
   }
 };
@@ -3742,7 +3749,8 @@ static bool exitReceiptAt(NSString* path,std::string& raw,NSDictionary* __strong
   object=arbol_exit::parseExitReceipt(raw); return object&&directory.finish();
 }
 static std::string sharedFamilyRuntimeLeaf(NSString* hash) {
-  return "/private/tmp/ab-"+std::to_string(geteuid())+"/"+[[hash substringToIndex:32] UTF8String];
+  const std::string parent=arbol_attempt::runtimeParent();
+  return parent.empty()?std::string{}:parent+"/"+[[hash substringToIndex:32] UTF8String];
 }
 static bool readLiveSharedClaim(NSString* hash,std::string& raw) {
   const std::string path=sharedFamilyRuntimeLeaf(hash)+"/claim.lock";
@@ -4143,7 +4151,9 @@ static bool verifyClosedReceipt(NSDictionary* closed,NSDictionary* __strong& cap
      !arbol_attempt::record(capability[@"attempt"])||!arbol_attempt::immutable(capability[@"attempt"],closed)||
      ![capability[@"attempt"][@"engine"] isEqual:closed[@"engine"]]||![capability[@"attempt"][@"bootstrap"] isEqual:closed[@"bootstrap"]]||
      !arbol_attempt::sameRuntimeBinding(capability[@"runtime"],closed[@"runtime"])||
-     ![capability[@"attemptPath"] isEqual:[runtimeLeaf stringByAppendingPathComponent:@"claim.json"]]||
+     // A run of a Build before BRW-D49 recorded its /tmp claim path for the same profile hash.
+     (![capability[@"attemptPath"] isEqual:[runtimeLeaf stringByAppendingPathComponent:@"claim.json"]]&&
+      ![capability[@"attemptPath"] isEqual:[NSString stringWithUTF8String:(arbol_attempt::legacyRuntimeLeaf(runtimeLeaf.lastPathComponent.UTF8String)+"/claim.json").c_str()]])||
      ![capability[@"bundle"] isEqual:[NSString stringWithUTF8String:layout.recordedBundle.c_str()]]||
      ![capability[@"markerPath"] isEqual:[profile stringByAppendingPathComponent:@"engine.json"]]||
      ![capability[@"locks"][@"owner"] isEqual:profileOwner]||
@@ -5639,7 +5649,7 @@ static napi_value publishSharedProfileReady(napi_env env,napi_callback_info info
     arbol_attempt::Location location;
     auto leaf=sharedFamilyRuntimeLeaf(hash);
     if(!arbol_attempt::location(lock->path,lock->fd,location)||location.path!=leaf) return fail(env);
-    NSString* socketLeaf=[NSString stringWithUTF8String:leaf.substr(std::string("/private").size()).c_str()];
+    NSString* socketLeaf=[NSString stringWithUTF8String:leaf.c_str()];
     if(![runtime[@"agentSocket"] isEqual:[socketLeaf stringByAppendingPathComponent:@"agent.sock"]]||
        ![runtime[@"managementSocket"] isEqual:[socketLeaf stringByAppendingPathComponent:@"manage.sock"]]) return fail(env);
     const double deadline=std::min(retained.deadline,arbol_boundary::clockMs()+1000);
