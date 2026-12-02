@@ -4,9 +4,11 @@ import { spawn, spawnSync } from 'node:child_process';
 import { performance } from 'node:perf_hooks';
 import { basename, join, dirname, resolve, sep, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { userInfo } from 'node:os';
 import type { Contract } from '../contracts/generated.js';
 import { validator } from '../contracts/schema.js';
 import { assertPlatform, type PlatformPort } from '../runtime/platform.js';
+import { relocatedBuild } from '../runtime/selection.js';
 
 // Trust covers physical signed bytes, including ASAR archives, on every check.
 // Browser verification uses the mandatory unpatched Electron builtin. The Node
@@ -612,6 +614,15 @@ const retainedStartupVerifiers: Readonly<Record<string, string>> = Object.freeze
   '52': 'c6d24df00211231fd7ef289e39d1e0f51ae4a2d2',
 });
 const retainedDirectVerifiers = new Set(['31', '32', '33', '34', '35', '36', '37', '38', '39', '3b', '3c', '3d', '3e', '3f', '40', '41', '42', '43', '44', '45', '48', '4b', '4c', '4d', '4e', '4f', '50', '51', '52']);
+/** A retained verifier was compiled with the retired mount place (ARC-5.12).
+ * At its moved place, proven by the installer's relocation record, it refuses
+ * its own bundle; that Build takes the full signed-bundle check instead. */
+function relocatedRetainedBuild(root: string): boolean {
+  const build = basename(dirname(dirname(root)));
+  if (!retainedStartupVerifiers[build] || basename(root) !== 'ArbolBrowser.app' || basename(dirname(root)) !== 'app') return false;
+  const moved = relocatedBuild(build, `${userInfo().homedir}/Applications/Arbol Browser/.mounted/arbol-browser/${build}`);
+  return !!moved && root === join(moved.buildRoot, 'app', 'ArbolBrowser.app');
+}
 function hasRetainedStartupVerifier(root: string, deadline: number): boolean {
   const expected = retainedStartupVerifiers[basename(dirname(dirname(root)))];
   if (!expected) return false;
@@ -1200,7 +1211,8 @@ export async function verifyInstalledStartupBundle(bundle: string, image: string
   } catch (error) { return refuseVerification('bundle-selection', error); }
   const payloadRoot = resolve(fileURLToPath(new URL('../../', import.meta.url)));
   const exactCurrent = root === dirname(dirname(dirname(payloadRoot)));
-  if (process.platform !== 'darwin' || (!exactCurrent && !hasRetainedStartupVerifier(root, deadline)))
+  if (process.platform !== 'darwin' ||
+      (!exactCurrent && (relocatedRetainedBuild(root) || !hasRetainedStartupVerifier(root, deadline))))
     return verifySignedBundle(root, deadline, 'production');
   const storage = await verifyInstalledStartupStorage(root, image, deadline,
     exactCurrent ? undefined : retainedStartupVerifiers[basename(dirname(dirname(root)))],
