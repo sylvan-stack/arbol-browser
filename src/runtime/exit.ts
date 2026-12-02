@@ -71,7 +71,9 @@ export function closedCandidate(value: unknown, profile: {
       ![attempt.sourceDigest, attempt.productDigest, attempt.candidateDigest, attempt.terminal.digest].every(value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)))
     throw unavailable('profile');
   const prefix = join(profile.paths.state, 'exit-evidence', hash, attempt.request);
-  if (![join(prefix, 'activation.json'), join(prefix, 'terminal.json'), join(prefix, 'unused.json')].includes(attempt.terminal.path)) throw unavailable('profile');
+  // abandoned.json is the dirty exit of a run that died without a receipt (BRW-D48).
+  if (![join(prefix, 'activation.json'), join(prefix, 'terminal.json'), join(prefix, 'abandoned.json'), join(prefix, 'unused.json')]
+    .includes(attempt.terminal.path)) throw unavailable('profile');
   claimedLayout(attempt); return attempt;
 }
 

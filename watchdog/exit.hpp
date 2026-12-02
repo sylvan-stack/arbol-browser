@@ -1012,7 +1012,7 @@ inline bool priorExpectation(id prior) {
 }
 inline bool priorReceiptLeaf(NSDictionary* prior,NSString* leaf) {
   return [prior[@"kind"] isEqual:@"shared"]?[leaf isEqual:@"shared-baseline.json"]:
-    [@[@"activation.json",@"terminal.json"] containsObject:leaf];
+    [@[@"activation.json",@"terminal.json",@"abandoned.json"] containsObject:leaf];
 }
 inline bool priorReceiptKind(NSDictionary* prior,NSDictionary* receipt) {
   return ![prior[@"kind"] isEqual:@"shared"]||

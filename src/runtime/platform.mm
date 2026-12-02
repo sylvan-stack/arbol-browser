@@ -3779,7 +3779,7 @@ static NSDictionary* resolveSharedClosedClaim(NSString* state,NSDictionary* grou
      ![[claim[@"profile"] stringByDeletingLastPathComponent] isEqual:[state stringByAppendingPathComponent:@"profiles"]]) return nil;
   NSString* terminal=claim[@"terminal"][@"path"];
   if(![terminal.stringByDeletingLastPathComponent isEqual:path]||
-     ![@[@"activation.json",@"terminal.json"] containsObject:terminal.lastPathComponent]) return nil;
+     ![@[@"activation.json",@"terminal.json",@"abandoned.json"] containsObject:terminal.lastPathComponent]) return nil;
   std::string terminalRaw; struct stat terminalIdentity{};
   if(!arbol_exit::readNativeFile(family.fd,terminal.lastPathComponent.UTF8String,terminalRaw,terminalIdentity,arbol_exit::exitReceiptLimit)||
      ![digest(terminalRaw) isEqual:claim[@"terminal"][@"digest"]]) return nil;
@@ -3946,6 +3946,79 @@ static bool exitAllOriginalsGone(NSDictionary* capability,NSDictionary* proof,Ex
   }
   return false;
 }
+// BRW-D48: a run whose processes all died without any exit receipt. Its
+// rebuilt capability is bound by the digest its own family wrote into all
+// three ledger headers (receiptFrontier). Every original the ledgers name,
+// the main original, the recorded primary and custody, every child of the main
+// original and every member of its process group must be absent. Nothing is
+// ever signalled.
+static bool ledgerOriginals(NSDictionary* capability,std::vector<arbol_boundary::Identity>& out,ExitInspection& job) {
+  if(![capability[@"family"] isKindOfClass:NSArray.class]||[capability[@"family"] count]!=3) return false;
+  for(NSDictionary* stream in capability[@"family"]) {
+    NSString* path=[stream isKindOfClass:NSDictionary.class]?stream[@"path"]:nil;
+    if(![path isKindOfClass:NSString.class]||!arbol_boundary::canonical(path.fileSystemRepresentation)) return false;
+    arbol_exit::NativeFile file; file.fd=open(path.fileSystemRepresentation,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
+    struct stat held{};
+    if(file.fd<0||fstat(file.fd,&held)||!S_ISREG(held.st_mode)||held.st_uid!=geteuid()||
+       held.st_size<(off_t)sizeof(arbol_exit::LedgerHeader)||held.st_size>64*1024*1024) return false;
+    std::string raw((size_t)held.st_size,'\0'); size_t at=0;
+    while(at<raw.size()&&job.within()) { ssize_t n=pread(file.fd,raw.data()+at,raw.size()-at,(off_t)at);
+      if(n>0) at+=n; else if(n<0&&errno==EINTR) continue; else return false; }
+    if(at!=raw.size()||!file.finish()) return false;
+    for(size_t start=sizeof(arbol_exit::LedgerHeader);start<raw.size();) {
+      size_t end=raw.find('\n',start); if(end==std::string::npos) return false;
+      NSDictionary* record=arbol_attempt::json(raw.substr(start,end-start)); start=end+1;
+      NSDictionary* original=[record isKindOfClass:NSDictionary.class]?record[@"original"]:nil;
+      if(![original isKindOfClass:NSDictionary.class]) return false;
+      NSMutableDictionary* named=[NSMutableDictionary dictionary];
+      for(NSString* key in @[@"pid",@"startId",@"pidVersion",@"uid",@"group",@"session"]) if(original[key]) named[key]=original[key];
+      arbol_boundary::Identity identity; if(!receiptIdentity(named,identity,true)) return false;
+      out.push_back(identity);
+    }
+  }
+  return job.within();
+}
+static bool abandonedFamilyGone(const arbol_boundary::Identity& main,ExitInspection& job) {
+  while(job.within()) {
+    int count=proc_listallpids(nullptr,0); if(count<=0) return false;
+    std::vector<pid_t> pids((size_t)count+256);
+    count=proc_listallpids(pids.data(),(int)(pids.size()*sizeof(pid_t))); if(count<=0||(size_t)count>=pids.size()) return false;
+    bool clear=true;
+    for(int i=0;i<count&&clear;++i) {
+      if(pids[i]<=0) continue;
+      arbol_boundary::Unique birth{}; proc_bsdshortinfo detail{};
+      int seen=arbol_boundary::observeCensusIdentity(pids[i],birth,detail);
+      if(seen<0||(seen==1&&(birth.start==main.start||birth.parent==main.start||detail.pbsi_pgid==main.group))) clear=false;
+    }
+    if(clear) return true;
+    usleep(10000);
+  }
+  return false;
+}
+static bool abandonedOriginalsGone(NSDictionary* capability,NSDictionary* receipt,ExitInspection& job) {
+  arbol_boundary::Identity main; std::vector<arbol_boundary::Identity> originals;
+  if(!receiptIdentity(capability[@"main"],main,true)||![receipt[@"main"] isEqual:capability[@"main"]]||main.group!=(uint32_t)main.pid) return false;
+  originals.push_back(main);
+  if((receipt[@"primary"]==NSNull.null)!=(receipt[@"custody"]==NSNull.null)) return false;
+  if(receipt[@"primary"]!=NSNull.null) {
+    arbol_boundary::Identity primary,custody;
+    if(!receiptIdentity(receipt[@"primary"],primary)||!receiptIdentity(receipt[@"custody"],custody)||custody.group!=main.group||
+       (primary.group!=main.group&&primary.group!=(uint32_t)primary.pid)||arbol_boundary::same(main,primary)||
+       arbol_boundary::same(main,custody)||arbol_boundary::same(primary,custody)) return false;
+    originals.push_back(primary); originals.push_back(custody);
+  }
+  if(!ledgerOriginals(capability,originals,job)) return false;
+  std::set<arbol_boundary::OriginalKey> seen; std::vector<arbol_boundary::Identity> unique;
+  for(const auto& original:originals) if(seen.insert(arbol_boundary::key(original)).second) unique.push_back(original);
+  if(unique.size()>4096||!abandonedFamilyGone(main,job)) return false;
+  std::vector<arbol_boundary::OriginalExit> observations(unique.size());
+  while(job.within()) {
+    bool gone=true; for(size_t i=0;i<unique.size();++i) if(!observations[i].absent(unique[i])) gone=false;
+    if(gone) return abandonedFamilyGone(main,job);
+    usleep(10000);
+  }
+  return false;
+}
 static bool ordinaryExitStatus(uint64_t raw) {
   if(raw>INT_MAX) return false; int status=(int)raw; return WIFEXITED(status)&&WEXITSTATUS(status)==0;
 }
@@ -3999,11 +4072,28 @@ static bool verifyClosedReceipt(NSDictionary* closed,NSDictionary* __strong& cap
   NSString* path=closed[@"terminal"][@"path"],*profile=closed[@"profile"];
   NSString* state=profile.stringByDeletingLastPathComponent.stringByDeletingLastPathComponent;
   NSString* parent=[[[state stringByAppendingPathComponent:@"exit-evidence"] stringByAppendingPathComponent:closed[@"profilePathHash"]] stringByAppendingPathComponent:closed[@"request"]];
-  if(![path.stringByDeletingLastPathComponent isEqual:parent]||![@[@"activation.json",@"terminal.json"] containsObject:path.lastPathComponent]) return false;
+  if(![path.stringByDeletingLastPathComponent isEqual:parent]||
+     ![@[@"activation.json",@"terminal.json",@"abandoned.json"] containsObject:path.lastPathComponent]) return false;
   std::string raw,journalRaw; struct stat identity{},journalIdentity{}; NSDictionary* journal=nil;
   if(!exitReceiptAt(path,raw,receipt,identity)||![arbol_attempt::digest(raw) isEqual:closed[@"terminal"][@"digest"]]) return false;
-  bool clean=[path.lastPathComponent isEqual:@"activation.json"];
-  if(clean) {
+  bool clean=[path.lastPathComponent isEqual:@"activation.json"],abandoned=[path.lastPathComponent isEqual:@"abandoned.json"];
+  if(abandoned) {
+    // BRW-D48: the run's own attempt as last found, its rebuilt capability and
+    // the ledger frontier and marker observed after every original was gone.
+    NSDictionary* found=receipt[@"attempt"],*marker=receipt[@"marker"]; uint64_t observed;
+    if(!arbol_exit::recordKeys(receipt,@[@"format",@"kind",@"disposition",@"profileInstance",@"profilePathHash",@"profileDirectory",@"profileRecordDigest",@"request",@"build",@"sourceDigest",@"productDigest",@"candidateDigest",@"capability",@"capabilityDigest",@"attempt",@"runtime",@"main",@"primary",@"custody",@"marker",@"family",@"observedUs"])||
+       ![receipt[@"kind"] isEqual:@"abandoned-exit"]||![receipt[@"disposition"] isEqual:@"dirty"]||
+       !arbol_attempt::record(found)||!arbol_attempt::immutable(found,closed)||
+       ![@[@"claimed",@"ready",@"closing"] containsObject:found[@"phase"]]||found[@"terminal"]!=NSNull.null||
+       ![found[@"engine"] isEqual:closed[@"engine"]]||![found[@"bootstrap"] isEqual:closed[@"bootstrap"]]||
+       ![found[@"runtime"] isEqual:closed[@"runtime"]]||![found[@"stage"] isEqual:closed[@"stage"]]||
+       !arbol_attempt::uintNumber(receipt[@"observedUs"],observed)||!observed||
+       !arbol_attempt::keys(marker,@[@"identity",@"digest",@"value"])||!nativeMarker(marker[@"value"],true)||
+       ![marker[@"value"][@"cleanExit"] isEqual:@NO]) return false;
+    capability=receipt[@"capability"]; frontier=receipt[@"family"];
+    if(![capability isKindOfClass:NSDictionary.class]||![receipt[@"profileRecordDigest"] isEqual:capability[@"profileRecordDigest"]]||
+       ![receipt[@"runtime"] isEqual:capability[@"runtime"]]||![receipt[@"main"] isEqual:capability[@"main"]]) return false;
+  } else if(clean) {
     if(!arbol_exit::recordKeys(receipt,@[@"format",@"kind",@"profileInstance",@"profilePathHash",@"request",@"build",@"sourceDigest",@"productDigest",@"candidateDigest",@"profileDirectory",@"capabilityDigest",@"marker",@"journal",@"main",@"primary",@"custody",@"lastHolder",@"deadlineUs"])||
        ![receipt[@"kind"] isEqual:@"activated-exit"]||!arbol_attempt::keys(receipt[@"journal"],@[@"path",@"identity",@"digest"])||
        ![receipt[@"journal"][@"path"] isEqual:[parent stringByAppendingPathComponent:@"proof.json"]]||
@@ -4088,7 +4178,8 @@ static bool verifyClosedReceipt(NSDictionary* closed,NSDictionary* __strong& cap
        !retainedFamily.openPath(parent.fileSystemRepresentation,directory[@"identity"])) return false;
   } else if(!receiptMetadata(capability,closed,job)) return false;
   if(!receiptFrontier(capability,frontier,receipt[@"capabilityDigest"],job)||
-     !exitAllOriginalsGone(capability,receipt,job)||(sharedFamily&&!retainedFamily.current())) return false;
+     !(abandoned?abandonedOriginalsGone(capability,receipt,job):exitAllOriginalsGone(capability,receipt,job))||
+     (sharedFamily&&!retainedFamily.current())) return false;
   if(auto* proof=job.qualificationProofCapture) {
     proof->files.emplace_back(path.fileSystemRepresentation,identity);
     if(clean) proof->files.emplace_back([[parent stringByAppendingPathComponent:@"proof.json"] fileSystemRepresentation],journalIdentity);
@@ -4159,7 +4250,7 @@ static bool verifyUnusedReceipt(NSDictionary* closed,NSDictionary* __strong& rec
   if(!data||![data isEqual:expectedData]||(data!=NSNull.null&&
      (!record(data)||![data[@"phase"] isEqual:@"closed"]||![data[@"profile"] isEqual:closed[@"profile"]]||
       ![data[@"profileInstance"] isEqual:closed[@"profileInstance"]]||![data[@"profilePathHash"] isEqual:closed[@"profilePathHash"]]||
-      ![@[@"activation.json",@"terminal.json"] containsObject:[data[@"terminal"][@"path"] lastPathComponent]]))) return false;
+      ![@[@"activation.json",@"terminal.json",@"abandoned.json"] containsObject:[data[@"terminal"][@"path"] lastPathComponent]]))) return false;
   if(job.qualificationProofCapture) job.qualificationProofCapture->files.emplace_back(path.fileSystemRepresentation,identity);
   // The full original identity is queried later, independently of the writer's
   // live self observation. PID absence alone is never accepted.
