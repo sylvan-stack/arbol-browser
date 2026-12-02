@@ -1779,7 +1779,8 @@ class NoUseOriginal {
     if(!arbol_attempt::record(head)||![head[@"phase"] isEqual:@"closed"]||
        ![head[@"profile"] isEqual:baseline_[@"profile"]]||![head[@"profileInstance"] isEqual:baseline_[@"profileInstance"]]||head[@"terminal"]==NSNull.null) return false;
     NSString* name=[head[@"terminal"][@"path"] lastPathComponent];
-    if([@[@"activation.json",@"terminal.json"] containsObject:name]) { prior=head; return true; }
+    // abandoned.json is the dirty exit of a run that died without a receipt (BRW-D48).
+    if([@[@"activation.json",@"terminal.json",@"abandoned.json"] containsObject:name]) { prior=head; return true; }
     if(![name isEqual:@"unused.json"]) return false;
     NSString* path=head[@"terminal"][@"path"];
     NSString* expected=[[[[baseline_[@"profile"] stringByDeletingLastPathComponent].stringByDeletingLastPathComponent
@@ -1795,7 +1796,7 @@ class NoUseOriginal {
     if(prior==(id)NSNull.null) return true;
     return arbol_attempt::record(prior)&&[prior[@"phase"] isEqual:@"closed"]&&
       [prior[@"profile"] isEqual:baseline_[@"profile"]]&&[prior[@"profileInstance"] isEqual:baseline_[@"profileInstance"]]&&
-      [@[@"activation.json",@"terminal.json"] containsObject:[prior[@"terminal"][@"path"] lastPathComponent]];
+      [@[@"activation.json",@"terminal.json",@"abandoned.json"] containsObject:[prior[@"terminal"][@"path"] lastPathComponent]];
   }
 public:
   NoUseOriginal()=default; NoUseOriginal(const NoUseOriginal&)=delete;

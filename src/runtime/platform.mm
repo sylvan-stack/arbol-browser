@@ -3958,8 +3958,11 @@ static bool exitAllOriginalsGone(NSDictionary* capability,NSDictionary* proof,Ex
 // rebuilt capability is bound by the digest its own family wrote into all
 // three ledger headers (receiptFrontier). Every original the ledgers name,
 // the main original, the recorded primary and custody, every child of the main
-// original and every member of its process group must be absent. Nothing is
-// ever signalled.
+// original and every member of its process group must be absent. The sweep
+// cannot see an unrecorded primary or custody once the main original is gone
+// (the primary leaves the group and an orphan's parent becomes launchd); the
+// held owner.lock does, because they hold that descriptor for their whole life.
+// Nothing is ever signalled.
 static bool ledgerOriginals(NSDictionary* capability,std::vector<arbol_boundary::Identity>& out,ExitInspection& job) {
   if(![capability[@"family"] isKindOfClass:NSArray.class]||[capability[@"family"] count]!=3) return false;
   for(NSDictionary* stream in capability[@"family"]) {

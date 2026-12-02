@@ -12,7 +12,8 @@
  * marker. With --apply, under the registry, startup, owner (own and every
  * served profile's) and claim locks, it writes abandoned.json with O_EXCL and
  * closes the claim with it in the native claim form. It never signals a
- * process. The signed verifier checks the result in full: the capability
+ * process. If it stopped after writing abandoned.json, a rerun checks that receipt
+ * against the run and only closes the claim. The signed verifier checks the result in full: the capability
  * against the ledgers, every original gone by its kernel identity, no child or
  * group member of the main original alive, the frontier and the marker. This
  * command grants no trust of its own.
@@ -113,10 +114,10 @@ function observe(name) {
   const state = join(home, '.arbol', 'browser'), profile = join(state, 'profiles', name);
   privateDirectory(state); privateDirectory(join(state, 'profiles')); privateDirectory(profile);
   const hash = sha256(Buffer.from(profile, 'utf8'));
-  if (realpathSync('/tmp') !== '/private/tmp') fail('/tmp is not the system alias');
-  const parent = `/tmp/ab-${userInfo().uid}`, leaf = join(parent, hash.slice(0, 32));
-  privateDirectory(realpathSync(parent), true); if (realpathSync(leaf) !== `/private${leaf}`) fail('Runtime folder is not physical');
-  privateDirectory(`/private${leaf}`, true);
+  // The runtime folder of BRW-D49; a run before it recorded its /tmp claim path.
+  const parent = join(home, '.arbol', 'runtime', 'browser'), leaf = join(parent, hash.slice(0, 32));
+  const legacyClaimPath = `/private/tmp/ab-${userInfo().uid}/${hash.slice(0, 32)}/claim.json`;
+  privateDirectory(parent, true); privateDirectory(leaf, true);
   const history = join(state, 'exit-evidence', hash);
   privateDirectory(history);
   const pointer = json(privateFile(join(history, 'current-attempt.json'), 16384));
@@ -131,8 +132,10 @@ function observe(name) {
   if (Buffer.compare(nativeBytes(found), claim.bytes)) fail('Claim is not in the native form');
   const receipts = join(history, found.request);
   privateDirectory(receipts);
-  for (const leafName of ['activation.json', 'terminal.json', 'abandoned.json', 'unused.json', 'proof.json'])
+  for (const leafName of ['activation.json', 'terminal.json', 'unused.json', 'proof.json'])
     if (!absent(join(receipts, leafName))) fail(`The run already has ${leafName}`);
+  // A receipt this command wrote before stopping is finished, never rewritten.
+  const written = absent(join(receipts, 'abandoned.json')) ? null : privateFile(join(receipts, 'abandoned.json'), 4 * 1024 * 1024);
 
   // Rebuild the capability exactly as the watchdog built it (exit.hpp prepare()).
   const headers = ledgers.map(role => privateFile(join(receipts, `family-${role}.log`)).bytes.subarray(0, headerSize));
@@ -149,7 +152,7 @@ function observe(name) {
     main: { group, pid, pidVersion, session, startId, uid },
     locks: { owner: { ...identity(owner), heldMode: 2, path: owner }, build: { ...identity(guard), heldMode: 1, path: found.buildGuard } },
     attempt: { ...found, phase: 'claimed', stage: 'untransferred', terminal: null, runtime },
-    attemptPath: `/private${leaf}/claim.json`, profileDirectory: identity(profile), profileRecord: identity(join(profile, 'profile.json')),
+    attemptPath: join(leaf, 'claim.json'), profileDirectory: identity(profile), profileRecord: identity(join(profile, 'profile.json')),
     profileRecordDigest: sha256(privateFile(join(profile, 'profile.json'), 65536).bytes),
     directories: { data: identity(join(profile, 'data')), userData: identity(join(profile, 'userData')) },
     receiptDirectory: { path: receipts, identity: identity(receipts) },
@@ -157,7 +160,8 @@ function observe(name) {
       nonce: headers[index].subarray(81, 145).toString('latin1'), path: join(receipts, `family-${role}.log`), role: index })),
     runtime, markerPath: join(profile, 'engine.json'), prior };
   const boot = execFileSync('/usr/sbin/sysctl', ['-n', 'kern.bootsessionuuid'], { encoding: 'utf8' }).trim().toLowerCase();
-  const capability = [{ ...base, bootSession: boot }, base].find(value => sha256(nativeBytes(value)) === recorded);
+  const capability = [join(leaf, 'claim.json'), legacyClaimPath].flatMap(attemptPath => [{ ...base, attemptPath, bootSession: boot },
+    { ...base, attemptPath }]).find(value => sha256(nativeBytes(value)) === recorded);
   if (!capability) fail('The rebuilt capability does not match the digest the ledgers record');
   if (!absent(join(receipts, 'shared-family.json'))) {
     const family = json(privateFile(join(receipts, 'shared-family.json'), 16384)).value;
@@ -195,9 +199,17 @@ function observe(name) {
     attempt: found, runtime: capability.runtime, main: capability.main, primary: roles?.primary ?? null, custody: roles?.custody ?? null,
     marker: { identity: identity(join(profile, 'engine.json')), digest: sha256(marker.bytes), value: markerValue },
     family: frontier, observedUs: Number(process.hrtime.bigint() / 1000n) };
-  const receiptBytes = nativeBytes(receipt), receiptPath = join(receipts, 'abandoned.json');
+  const receiptPath = join(receipts, 'abandoned.json');
+  let receiptBytes = nativeBytes(receipt);
+  if (written) {
+    const value = JSON.parse(written.bytes.toString('utf8'));
+    if (Buffer.compare(nativeBytes(value), written.bytes) || !Number.isSafeInteger(value.observedUs) || value.observedUs <= 0 ||
+        !isDeepStrictEqual({ ...value, observedUs: 0 }, { ...receipt, observedUs: 0 }))
+      fail('The existing abandoned.json is not this run\'s receipt');
+    receiptBytes = written.bytes;
+  }
   const closed = { ...found, phase: 'closed', terminal: { path: receiptPath, digest: sha256(receiptBytes) } };
-  return { name, state, profile, leaf, history, receipts, pointer, head, claim, served: served.sort(), receiptBytes, receiptPath,
+  return { name, state, profile, leaf, history, receipts, pointer, head, claim, served: served.sort(), receiptBytes, receiptPath, written,
     closedBytes: nativeBytes(closed), recorded, ledgerBytes: frontier.streams.map(stream => readFileSync(stream.path)) };
 }
 
@@ -228,8 +240,9 @@ function apply(before) {
     // The observation time differs; everything else must be the same receipt.
     const strip = bytes => { const value = JSON.parse(bytes.toString('utf8')); delete value.observedUs; return value; };
     if (!isDeepStrictEqual(strip(now.receiptBytes), strip(before.receiptBytes))) fail('The receipt changed while the locks were taken; nothing written');
-    exclusiveWrite(now.receiptPath, now.receiptBytes);
-    syncDirectory(now.receipts);
+    if (before.written ? !now.written || !same(now.written, before.written) : now.written)
+      fail('abandoned.json changed while the locks were taken; nothing written');
+    if (!now.written) { exclusiveWrite(now.receiptPath, now.receiptBytes); syncDirectory(now.receipts); }
     const target = join(now.leaf, 'claim.json'), temporary = join(now.leaf, `.claim-close-${process.pid}-${Date.now()}`);
     exclusiveWrite(temporary, now.closedBytes);
     try {

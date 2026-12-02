@@ -85,10 +85,10 @@ function observe(name) {
   const state = join(home, '.arbol', 'browser'), profile = join(state, 'profiles', name);
   privateDirectory(state); privateDirectory(join(state, 'profiles')); privateDirectory(profile);
   const hash = sha256(Buffer.from(profile, 'utf8'));
-  if (realpathSync('/tmp') !== '/private/tmp') fail('/tmp is not the system alias');
-  const parent = `/tmp/ab-${userInfo().uid}`, leaf = join(parent, hash.slice(0, 32));
-  privateDirectory(realpathSync(parent), true); if (realpathSync(leaf) !== `/private${leaf}`) fail('Runtime folder is not physical');
-  privateDirectory(`/private${leaf}`, true);
+  // The runtime folder of BRW-D49; a run before it recorded its /tmp claim path.
+  const parent = join(home, '.arbol', 'runtime', 'browser'), leaf = join(parent, hash.slice(0, 32));
+  const legacyClaimPath = `/private/tmp/ab-${userInfo().uid}/${hash.slice(0, 32)}/claim.json`;
+  privateDirectory(parent, true); privateDirectory(leaf, true);
   const history = join(state, 'exit-evidence', hash);
   privateDirectory(history);
   const pointer = privateFile(join(history, 'current-attempt.json')), head = privateFile(join(history, 'previous-claim.json'));
@@ -114,7 +114,8 @@ function observe(name) {
     capability = r.capability; attempt = r.attempt;
   }
   if (r.capabilityDigest !== sha256(nativeBytes(capability))) fail('Capability does not match its recorded digest');
-  if (capability.receiptDirectory?.path !== receipts || capability.attemptPath !== join(`/private${leaf}`, 'claim.json'))
+  if (capability.receiptDirectory?.path !== receipts ||
+      (capability.attemptPath !== join(leaf, 'claim.json') && capability.attemptPath !== legacyClaimPath))
     fail('Capability names another receipt folder or claim path');
   for (const key of ['request', 'profileInstance', 'profilePathHash', 'build', 'sourceDigest', 'productDigest', 'candidateDigest'])
     if (r[key] !== pointer.value[key]) fail(`Receipt ${key} differs from the pending pointer`);
