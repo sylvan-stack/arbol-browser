@@ -6,7 +6,6 @@ export const seqoyaDestinations = {
   'claude/anthropic': 'https://claude.ai/settings/usage',
   'pi/kimi-coding': 'https://www.kimi.ai/code/console',
   'pi/deepseek': 'https://platform.deepseek.com/usage',
-  'mimo/xiaomi': 'https://platform.xiaomimimo.com/console/plan-manage',
   'pi/zai': 'https://z.ai/manage-apikey/coding-plan/personal/my-plan',
   'pi/minimax': 'https://platform.minimax.io/console/usage',
 } as const;

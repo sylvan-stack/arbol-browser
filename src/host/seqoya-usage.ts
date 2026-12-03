@@ -16,7 +16,6 @@ export interface SeqoyaUsage {
   piCapPercent?: number;
   resetCredits?: { available: number; expiries: string[] };
   deepseekBalance?: string;
-  mimoCredits?: { total: string; remaining: string; resetAt: string };
   minimaxApi?: { balance: string; paymentAt?: string; paid?: string };
   minimax?: {
     activePlan: boolean;
@@ -238,19 +237,6 @@ function extractUsage(provider: SeqoyaProvider, observedAt: string): SeqoyaUsage
         return dollar?.startsWith('$') ? amount(dollar.slice(1)) : undefined;
       });
       return balance === undefined ? null : { ...result, deepseekBalance: balance };
-    }
-    case 'mimo/xiaomi': {
-      if (!contains('Pro Monthly Plan')) return null;
-      const pair = around('Current plan usage', ([line]) => {
-        const split = line?.match(/^([\d,]+) \/ ([\d,]+)$/);
-        const used = amount(split?.[1]);
-        const total = amount(split?.[2]);
-        return used && total && Number(used) <= Number(total) && Number(total) > 0 && Number(total) <= 10 ** 15
-          ? { total, remaining: String(Number(total) - Number(used)) } : undefined;
-      });
-      const until = leaves.map(text).find(line => /^Valid until \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \(UTC\)$/.test(line));
-      const resetAt = until && iso(Date.parse(until.slice(12, -6).replace(' ', 'T') + 'Z'));
-      return pair && resetAt ? { ...result, plan: 'pro', mimoCredits: { ...pair, resetAt } } : null;
     }
     case 'pi/zai': {
       if (!contains('Usage Statistics')) return null;
