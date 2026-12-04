@@ -55,8 +55,9 @@ inline int observe(int pid, Identity& id, Info* detail = nullptr) {
   id = {pid, info.unique.start, info.unique.version, info.bsd.pbi_uid, info.bsd.pbi_pgid}; if (detail) *detail = info; return 1;
 }
 // Darwin allows these narrower queries without the combined read's same-user
-// check. They can exclude an unrelated process, never enroll an original or
-// establish its terminal exit. Bracket the group read with the same birth.
+// check. They can exclude an unrelated process and never enroll an original.
+// Toward an original's exit they count in one way only, replacedByOtherUser
+// below. Bracket the group read with the same birth.
 inline int observeCensusIdentity(int pid, Unique& birth, proc_bsdshortinfo& detail) {
   constexpr int uniqueIdentifierFlavor = 17; // Darwin PROC_PIDUNIQIDENTIFIERINFO.
   errno = 0;
@@ -85,7 +86,13 @@ inline bool replacedByOtherUser(const Identity& original, Identity& occupant) {
   if (observeCensusIdentity(original.pid, birth, detail) != 1 || birth.start == original.start || detail.pbsi_uid == geteuid()) return false;
   occupant = {original.pid, birth.start, birth.version, detail.pbsi_uid, detail.pbsi_pgid}; return true;
 }
-inline int current(const Identity& original) { if (!original.pid) return 0; Identity now; int n = observe(original.pid, now); return n <= 0 ? n : same(original, now) ? 1 : now.start != original.start ? 0 : -1; }
+inline int current(const Identity& original) {
+  if (!original.pid) return 0; Identity now; int n = observe(original.pid, now);
+  // Another user's replacement answers 0 as one of the caller's own user does;
+  // 1 still needs the original read in full.
+  if (n < 0 && replacedByOtherUser(original, now)) return 0;
+  return n <= 0 ? n : same(original, now) ? 1 : now.start != original.start ? 0 : -1;
+}
 using OriginalKey=std::pair<int,uint64_t>;
 inline OriginalKey key(const Identity& id) { return {id.pid,id.start}; }
 // One truthful module lifetime precedes every detached native operation. The
@@ -198,7 +205,11 @@ public:
         }
         proof_={original,replacement,(uint64_t)(answer_->completed*1000),kind}; return true;
       }
-      if((result==KernelState::live||result==KernelState::exiting||result==KernelState::transient)&&clockMs()>=answer_->completed+10) answer_.reset();
+      // A read Darwin refused met another user's process on the number at
+      // that moment and says nothing about the original: ask again. A read
+      // that showed the original's start under a changed identity stays.
+      bool refused=result==KernelState::uncertain&&answer_->returned<=0&&answer_->error==EPERM;
+      if((result==KernelState::live||result==KernelState::exiting||result==KernelState::transient||refused)&&clockMs()>=answer_->completed+10) answer_.reset();
     }
     if(!answer_) { auto* pool=KernelQueries::get(); if(pool) answer_=pool->submit(original,false); }
     return false;
@@ -469,6 +480,7 @@ struct Context {
     for(const auto& original:{primary,custody}) {
       if(!original.pid) continue;
       Identity actual; int state=observe(original.pid,actual);
+      if(state<0&&replacedByOtherUser(original,actual)) continue; // numeric-PID recycling too
       if(state<0||(state==1&&actual.start==original.start&&!same(actual,original))) {
         uncertainFamily(); return false;
       }
@@ -556,6 +568,7 @@ struct Context {
     std::string path; Identity actual;
     if(observe(self.pid,actual)!=1||!same(self,actual)||actual.group!=main.group||!executable(self,path)||path!=helper()||!helperSignature(self,path)) return false;
     Info producerInfo{}; Identity producerNow; int parentState=observe(producer.pid,producerNow,&producerInfo);
+    if(parentState<0&&replacedByOtherUser(producer,producerNow)) parentState=1; // a replacement, never the producer
     if(parentState<0||(parentState==1&&producerNow.start==producer.start&&!same(producer,producerNow))) return false;
     // A kernel zombie may already have no task/image. Its exact identity plus
     // stable original-parent version grants cleanup, never live readiness.
@@ -800,6 +813,7 @@ struct Context {
       }
       if(!image&&original) {
         Identity after; Info latest{}; int again=observe(pid,after,&latest);
+        if(again<0&&replacedByOtherUser(id,after)) again=1; // unique-start reuse by another user
         // Preserve the accepted ABR-46 race tree. Neither live-list ESRCH nor
         // unique-start reuse alone is complete original-kernel disappearance.
         if(!again||(again==1&&after.start!=id.start&&after.group!=main.group)) return;
@@ -814,6 +828,7 @@ struct Context {
         // A helper may disappear after successful image lookup too. Keep only
         // the same narrow proven natural-disappearance/reuse explanation.
         Identity after; int again=observe(pid,after);
+        if(again<0&&replacedByOtherUser(id,after)) again=1; // unique-start reuse by another user
         if(original&&(!again||(again==1&&after.start!=id.start&&after.group!=main.group))) return;
         uncertainFamily(); valid=reject(); return;
       }
