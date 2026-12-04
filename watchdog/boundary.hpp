@@ -73,6 +73,18 @@ inline int observeCensusIdentity(int pid, Unique& birth, proc_bsdshortinfo& deta
       birth.originalParentVersion != current.originalParentVersion || memcmp(birth.uuid,current.uuid,sizeof(birth.uuid))) return -1;
   return 1;
 }
+// Darwin refuses the combined read for another user's process as long as that
+// process lives, so a recorded number it now holds would never resolve. The
+// narrower read settles one question only: a different start under a different
+// user is not the original, exactly as a same-user replacement read in full is
+// not. An equal start, the caller's own user or an incomplete read stays
+// unresolved. The occupant is never enrolled, monitored or signalled.
+inline bool replacedByOtherUser(const Identity& original, Identity& occupant) {
+  if (original.pid <= 1 || !original.start) return false;
+  Unique birth{}; proc_bsdshortinfo detail{};
+  if (observeCensusIdentity(original.pid, birth, detail) != 1 || birth.start == original.start || detail.pbsi_uid == geteuid()) return false;
+  occupant = {original.pid, birth.start, birth.version, detail.pbsi_uid, detail.pbsi_pgid}; return true;
+}
 inline int current(const Identity& original) { if (!original.pid) return 0; Identity now; int n = observe(original.pid, now); return n <= 0 ? n : same(original, now) ? 1 : now.start != original.start ? 0 : -1; }
 using OriginalKey=std::pair<int,uint64_t>;
 inline OriginalKey key(const Identity& id) { return {id.pid,id.start}; }
@@ -169,6 +181,9 @@ public:
   bool absent(const Identity& original) {
     if(original.pid<=1||!original.start||original.version<=0) return false;
     Identity now; int live=observe(original.pid,now);
+    // A number now held by another user's process with a different start is
+    // the same unique-start reuse; an equal start falls through unresolved.
+    if(live<0&&replacedByOtherUser(original,now)) live=1;
     if(live==1) {
       if(now.start==original.start) return false;
       proof_={original,now,(uint64_t)(clockMs()*1000),2}; return true;
@@ -690,6 +705,10 @@ struct Context {
     parents.emplace(main.start,main.version);
     for(const auto& entry:seen) parents.emplace(entry.second.start,entry.second.version);
     Identity leader; int leaderState=observe(main.pid,leader);
+    // Another user's process on the old leader number is a replacement like
+    // any other: it is never ours, and a same-number group still requires
+    // every retained original to be gone below.
+    if(leaderState<0&&replacedByOtherUser(main,leader)) leaderState=1;
     if(leaderState<0) return reject();
     if(!originalGroupRetired&&leaderState==1&&leader.start!=main.start&&leader.group==main.group) {
       // Darwin cannot allocate the old leader PID while that original process
