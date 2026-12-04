@@ -184,7 +184,19 @@ function observe(name) {
   }
 
   // Nothing of the run may be alive; the signed verifier proves it in full.
-  const live = execFileSync('/bin/ps', ['-axo', 'pid=,pgid='], { encoding: 'utf8' }).trim().split('\n')
+  // Darwin gives out a process number only when no process group holds it. A
+  // process with another start on the old main's number is therefore a later
+  // one, and a group with that number is its own, not the run's (owner
+  // decision, 4 December 2026, BRW-D48). The condition is the verifier's
+  // sweep's: the old main led its own group, and its number is read first.
+  // A holder that is unread or has the run's start refuses; with the number
+  // free the number and the group count in full.
+  let holder;
+  try { holder = loadPlatform().processIdentity(pid); }
+  catch { fail('The process on the run\'s main number cannot be read'); }
+  if (holder && String(holder.startId) === String(startId)) fail('The main process of the run is still alive');
+  const laterGroup = holder !== null && group === pid;
+  const live = laterGroup ? [] : execFileSync('/bin/ps', ['-axo', 'pid=,pgid='], { encoding: 'utf8' }).trim().split('\n')
     .map(line => line.trim().split(/\s+/).map(Number));
   if (live.some(([processId, processGroup]) => processGroup === group || processId === pid)) fail('A process of the run may still be alive');
 
