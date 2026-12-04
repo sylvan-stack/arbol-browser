@@ -24,8 +24,16 @@ export function sameProcess(a: ProcessIdentity, b: ProcessIdentity): boolean {
 export function recordProcess(record: RuntimeRecord): ProcessIdentity {
   return { pid: record.pid, uid: ownerUid(), startId: record.processStartId };
 }
+/** The process that now holds a recorded number. The platform reports another
+ * user's process from a narrower read than the owner's own. With a different
+ * start it is a replacement; with the recorded start nothing is settled. */
+export function recordedHolder(pid: number, startId: string, platform: PlatformPort): ProcessIdentity | null {
+  const observed = platform.processIdentity(pid);
+  if (observed && observed.uid !== ownerUid() && observed.startId === startId) throw profileUnavailable();
+  return observed;
+}
 export function originalAlive(record: RuntimeRecord, platform: PlatformPort): boolean {
-  const observed = platform.processIdentity(record.pid);
+  const observed = recordedHolder(record.pid, record.processStartId, platform);
   return observed !== null && sameProcess(observed, recordProcess(record));
 }
 export interface RuntimeLocation {

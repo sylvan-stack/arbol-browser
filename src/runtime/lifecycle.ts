@@ -13,10 +13,10 @@ import { seqoyaDestinations, seqoyaProfilePattern } from './seqoya-wire.js';
 import { admitSeqoyaCapture, requestManagementClose, requestSeqoyaUsage, reserveManagementClose, openProtectedReady,
   openSharedProtectedReady, connectRuntime, takeResidentExit, type ResidentCloseOpportunity, type Request, type ManagementCloseOpportunity, type RuntimeClient,
   type Endpoint, type TransportServer, type ConnectionContext } from './transport.js';
-import { runtimeLocation, readRuntime, originalAlive, now, startupDeadline, neverOpenedExit,
+import { runtimeLocation, readRuntime, originalAlive, recordedHolder, now, startupDeadline, neverOpenedExit,
   token, assertTime, type RuntimeRecord, type PreviousExit } from './instance.js';
 import { assertProfile, type ProfileSnapshot } from '../profiles/records.js';
-import { profileUnavailable, statOrAbsent, stateDirectory } from '../profiles/paths.js';
+import { ownerUid, profileUnavailable, statOrAbsent, stateDirectory } from '../profiles/paths.js';
 import { selectProfile } from '../profiles/create.js';
 import { ownerLock, type OwnerLease, type RegistryLease } from '../profiles/locking.js';
 import type { ProfileRuntimePort } from '../profiles/manage.js';
@@ -132,18 +132,25 @@ export function createProfileRuntime(platform: PlatformPort, selection: BuildSel
     },
   });
 }
+// Darwin gives out a process number only when no process group holds it. Once
+// another user's process holds the old main's number, a group with that number
+// is that process's own and none of its members is read.
+function originalGroup(original: RuntimeRecord, platform: PlatformPort): readonly GroupProcess[] {
+  const holder = recordedHolder(original.pid, original.processStartId, platform);
+  return holder && holder.uid !== ownerUid() ? [] : platform.groupCensus(original.pid);
+}
 async function verifiedGone(profile: ProfileSnapshot, original: RuntimeRecord, platform: PlatformPort,
   exits: ExitAuthority, deadline: number): Promise<boolean> {
   if (now() >= deadline) throw profileUnavailable();
   // Observe group even after main death, then require independent containment
   // authority covering all helpers. PID reuse is never a target for signalling.
-  const group = platform.groupCensus(original.pid);
+  const group = originalGroup(original, platform);
   await within(deadline, () => exits.assertCensus(profile, original, group));
   if (originalAlive(original, platform) || group.length) return false;
   await within(deadline, () => exits.assertExited(profile, original));
   await within(deadline, () => assertProfile(profile));
   if (now() >= deadline) throw profileUnavailable();
-  return !originalAlive(original, platform) && platform.groupCensus(original.pid).length === 0;
+  return !originalAlive(original, platform) && originalGroup(original, platform).length === 0;
 }
 interface CommandClose {
   readonly native: import('./platform.js').CloseBudget; readonly deadline: number; readonly grace: number;

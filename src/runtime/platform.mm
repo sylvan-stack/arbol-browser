@@ -177,7 +177,18 @@ static napi_value processIdentity(napi_env env, napi_callback_info info) {
   napi_value arg; int pid; ProcessInfo data{};
   if (!argument(env, info, &arg) || !integer(env, arg, &pid) || pid <= 0) return fail(env);
   int status = processInfo(pid, data);
-  if (status < 0) return fail(env);
+  if (status < 0) {
+    // Darwin refuses the combined read for another user's process. Report that
+    // occupant from the narrower read, so a caller holding a recorded number
+    // can see that the number was given away. A process of the caller's own
+    // user is never answered this way, and no caller may take the answer for
+    // a live original: the user it carries is not the caller's.
+    arbol_boundary::Unique birth{}; proc_bsdshortinfo detail{};
+    int limited = arbol_boundary::observeCensusIdentity(pid, birth, detail);
+    if (limited < 0 || (limited == 1 && detail.pbsi_uid == geteuid())) return fail(env);
+    status = limited;
+    if (status) { data = {}; data.bsd.pbi_uid = detail.pbsi_uid; data.unique.uniqueid = birth.start; }
+  }
   if (!status) { napi_value nullValue; napi_get_null(env, &nullValue); return nullValue; }
   return identity(env, pid, data);
 }

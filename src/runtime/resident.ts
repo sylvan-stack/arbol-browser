@@ -5,7 +5,7 @@ import { setTimeout } from 'node:timers/promises';
 import { validator } from '../contracts/schema.js';
 import { assertDirectory, directory, profilePaths, profileUnavailable, statOrAbsent } from '../profiles/paths.js';
 import { readJson, readProfile, writeNewFile, type ProfileSnapshot } from '../profiles/records.js';
-import { assertTime, now, originalAlive, readRuntime, runtimeLocation, type InstanceOwner,
+import { assertTime, now, originalAlive, readRuntime, recordedHolder, runtimeLocation, type InstanceOwner,
   type RuntimeLocation, type RuntimeRecord } from './instance.js';
 import { assertPlatform, type HeldLock, type PlatformPort } from './platform.js';
 
@@ -81,7 +81,7 @@ export async function observeInstalledResident(state: string, platform: Platform
   if (pointer.format !== 1 || typeof pointer.pid !== 'number' || !Number.isSafeInteger(pointer.pid) || pointer.pid < 2 ||
       typeof pointer.processStartId !== 'string' || !/^[1-9][0-9]{0,19}$/.test(pointer.processStartId))
     throw profileUnavailable();
-  const live = platform.processIdentity(pointer.pid);
+  const live = recordedHolder(pointer.pid, pointer.processStartId, platform);
   if (live?.startId !== pointer.processStartId || live.uid !== process.geteuid?.()) return undefined;
   const profile = await readProfile(profilePaths(pointer.profile, state));
   const location = await runtimeLocation(profile);
