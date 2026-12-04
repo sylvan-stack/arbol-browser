@@ -4005,12 +4005,20 @@ static bool abandonedFamilyGone(const arbol_boundary::Identity& main,ExitInspect
     int count=proc_listallpids(nullptr,0); if(count<=0) return false;
     std::vector<pid_t> pids((size_t)count+256);
     count=proc_listallpids(pids.data(),(int)(pids.size()*sizeof(pid_t))); if(count<=0||(size_t)count>=pids.size()) return false;
-    bool clear=true;
+    // Darwin gives out a process number only when no process group holds it.
+    // Once the old main's number holds a process with another start, the old
+    // group is gone for good and a group with that number is a later one,
+    // whose members are not this family (owner decision, 4 December 2026).
+    // While the number is free or unread the group test counts in full.
+    arbol_boundary::Unique holder{}; proc_bsdshortinfo held{};
+    int leader=arbol_boundary::observeCensusIdentity(main.pid,holder,held);
+    const bool laterGroup=leader==1&&holder.start!=main.start;
+    bool clear=leader>=0;
     for(int i=0;i<count&&clear;++i) {
       if(pids[i]<=0) continue;
       arbol_boundary::Unique birth{}; proc_bsdshortinfo detail{};
       int seen=arbol_boundary::observeCensusIdentity(pids[i],birth,detail);
-      if(seen<0||(seen==1&&(birth.start==main.start||birth.parent==main.start||detail.pbsi_pgid==main.group))) clear=false;
+      if(seen<0||(seen==1&&(birth.start==main.start||birth.parent==main.start||(!laterGroup&&detail.pbsi_pgid==main.group)))) clear=false;
     }
     if(clear) return true;
     usleep(10000);
