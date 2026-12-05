@@ -41,7 +41,7 @@ function updateProfileControls(): void {
   profileList.setAttribute('aria-busy', String(changingProfile));
 }
 function renderProfiles(): void {
-  if (!openingProfileKey && profileStatus.parentElement !== profileStatusHome) profileStatusHome.append(profileStatus);
+  if (!openingProfileKey && profileStatus.parentElement !== profileStatusHome) element('state').after(profileStatus);
   const entries = profiles?.profiles ?? [];
   if (!entries.length) return;
   const keys = new Set(entries.map(entry => entry.id + ':' + entry.instance));
@@ -166,6 +166,8 @@ async function profileAction(request: ProfileNavigationRequest): Promise<void> {
 }
 const current = () => state?.tabs.find(tab => tab.tab === selected);
 const problem = (text: string) => { element('problem').textContent = text; };
+/** Writes a fact only when it changed, so that a refresh does not announce it again. */
+const fact = (id: string, text: string) => { const node = element(id); if (node.textContent !== text) node.textContent = text; };
 function accept(value: State, snapshot = false) {
   if (!value || value.ui !== 1 || value.event !== 'state' || !Number.isSafeInteger(value.revision) || value.revision < 1 ||
       !Array.isArray(value.tabs) || !Array.isArray(value.attachments)) { synchronized = false; render(); return; }
@@ -259,11 +261,14 @@ function render() {
   }));
   if (state?.attachments.some(entry => entry.id === chosen)) client.value = chosen;
   client.disabled = !idleRequest || !state?.attachments.length;
-  const status = !synchronized ? (state ? 'Browser state unavailable' : 'Connecting to browser…') :
-    selecting ? 'Updating tabs…' : tab?.handoff === 'taking' ? 'Taking control…' :
-    tab?.controller.kind === 'agent' ? tab.controller.label + ' controls this tab' :
-    tab && tab.pageAvailability !== 'ready' ? 'Page ' + tab.pageAvailability : '';
-  element('state').textContent = status;
+  // Three facts that stay apart: who controls the tab, whether its page is available, whether input is ready.
+  fact('owner', !tab ? 'No open tabs' : tab.handoff === 'taking' ? 'Taking control…' :
+    tab.controller.kind === 'agent' ? tab.controller.label + ' controls this tab' : 'Private');
+  fact('availability', tab ? 'Page ' + tab.pageAvailability : '');
+  element('availability').classList.toggle('warning', !!tab && tab.pageAvailability !== 'ready');
+  fact('input', !tab ? '' : tab.inputReady ? 'Input ready' : 'Input unavailable');
+  fact('status', !synchronized ? (state ? 'Browser state unavailable' : 'Connecting to browser…') :
+    selecting ? 'Updating tabs…' : '');
   button('new').disabled = !idleRequest || entries.length >= 7;
   button('new').title = entries.length >= 7 ? 'Close a tab before opening an eighth tab in this profile' : 'New tab';
   const canNavigate = idleRequest && !!user && idle;

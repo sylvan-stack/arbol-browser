@@ -41,13 +41,28 @@ body { margin: 0; overflow: hidden; }
 .rail {
   position: absolute;
   inset: var(--toolbar-height) auto 0 0;
+  display: flex;
+  flex-direction: column;
   width: var(--rail-width);
-  padding: 8px;
-  overflow-x: hidden;
-  overflow-y: auto;
   border-right: 1px solid var(--border);
   background: var(--panel);
 }
+.cards { flex: 1; min-height: 0; padding: 8px; overflow-x: hidden; overflow-y: auto; }
+/* The state of the selected tab stays in view at the foot of the sidebar while the cards scroll. */
+.tab-state {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  flex: none;
+  max-height: 60%;
+  padding: 8px;
+  overflow-y: auto;
+  border-top: 1px solid var(--border);
+}
+.facts { display: flex; flex-wrap: wrap; gap: 2px 10px; margin: 0 4px; color: var(--muted); overflow-wrap: anywhere; }
+.facts strong { flex-basis: 100%; color: var(--text); font-weight: 600; }
+.facts .warning { color: var(--warning); }
+.facts :empty { display: none; }
 .rail-heading, .tab-row { display: flex; align-items: center; justify-content: space-between; }
 .rail-heading { margin: 0 0 4px; padding-inline: 7px 0; }
 h1 { margin: 0; font-size: 13px; }
@@ -125,11 +140,11 @@ button:hover:enabled, summary:hover { background: var(--inset); }
 button:disabled, button[aria-disabled='true'], input:disabled, select:disabled { opacity: .55; cursor: default; }
 .icon { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; font-size: 17px; line-height: 1; }
 .tab-close { width: 24px; height: 24px; font-size: 15px; }
-details { margin: 6px 2px 0; }
 summary { border-radius: 6px; padding: 6px; }
 .actions { margin: 4px 0 0; }
 .actions button { text-align: left; }
 p { margin: 6px 4px; color: var(--muted); overflow-wrap: anywhere; }
+.tab-state p { margin: 0 4px; }
 p:empty, #grants:empty { display: none; }
 #problem { color: var(--failure); }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }

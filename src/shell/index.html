@@ -20,33 +20,42 @@
     </form>
   </header>
   <aside class="rail" aria-label="Browser navigation">
-    <div class="rail-heading">
-      <h1>Profiles</h1>
-      <button id="new" class="icon" aria-label="New tab" title="New tab">+</button>
-    </div>
-    <nav id="profiles" aria-label="Browser profiles">
-      <div id="profile-list"></div>
-      <div id="tabs" class="tabs" role="group" aria-label="Open tabs"></div>
-    </nav>
-    <p id="state" role="status" aria-live="polite"></p>
-    <p id="problem" role="alert"></p>
-    <details id="tab-actions" hidden>
-      <summary>Tab actions</summary>
-      <div class="actions">
-        <select id="client" aria-label="Agent" hidden></select>
-        <button id="share" hidden>Share</button>
-        <button id="return" hidden>Return control</button>
-        <button id="take" hidden>Take control</button>
-        <button id="recover" hidden>Recover page</button>
-        <div id="grants" class="actions" aria-label="Sharing permissions"></div>
-        <div id="recovery-confirmation" hidden>
-          <p>Recovery discards unsaved page state.</p>
-          <button id="recover-confirm">Recover page</button>
-          <button id="recover-cancel">Cancel</button>
-        </div>
+    <div class="cards">
+      <div class="rail-heading">
+        <h1>Profiles</h1>
+        <button id="new" class="icon" aria-label="New tab" title="New tab">+</button>
       </div>
-    </details>
-    <p id="profile-status" role="status" aria-live="polite"></p>
+      <nav id="profiles" aria-label="Browser profiles">
+        <div id="profile-list"></div>
+        <div id="tabs" class="tabs" role="group" aria-label="Open tabs"></div>
+      </nav>
+    </div>
+    <div class="tab-state">
+      <div id="state" class="facts" role="status" aria-live="polite">
+        <strong id="owner"></strong>
+        <span id="availability"></span>
+        <span id="input"></span>
+        <span id="status"></span>
+      </div>
+      <p id="profile-status" role="status" aria-live="polite"></p>
+      <p id="problem" role="alert"></p>
+      <details id="tab-actions" hidden>
+        <summary>Tab actions</summary>
+        <div class="actions">
+          <select id="client" aria-label="Agent" hidden></select>
+          <button id="share" hidden>Share</button>
+          <button id="return" hidden>Return control</button>
+          <button id="take" hidden>Take control</button>
+          <button id="recover" hidden>Recover page</button>
+          <div id="grants" class="actions" aria-label="Sharing permissions"></div>
+          <div id="recovery-confirmation" hidden>
+            <p>Recovery discards unsaved page state.</p>
+            <button id="recover-confirm">Recover page</button>
+            <button id="recover-cancel">Cancel</button>
+          </div>
+        </div>
+      </details>
+    </div>
   </aside>
 </body>
 </html>
