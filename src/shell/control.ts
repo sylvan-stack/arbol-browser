@@ -268,7 +268,7 @@ function render() {
   element('availability').classList.toggle('warning', !!tab && tab.pageAvailability !== 'ready');
   fact('input', !tab ? '' : tab.inputReady ? 'Input ready' : 'Input unavailable');
   fact('status', !synchronized ? (state ? 'Browser state unavailable' : 'Connecting to browser…') :
-    selecting ? 'Updating tabs…' : '');
+    selecting ? 'Selecting tab…' : '');
   button('new').disabled = !idleRequest || entries.length >= 7;
   button('new').title = entries.length >= 7 ? 'Close a tab before opening an eighth tab in this profile' : 'New tab';
   const canNavigate = idleRequest && !!user && idle;

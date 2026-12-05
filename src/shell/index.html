@@ -48,10 +48,10 @@
           <button id="return" hidden>Return control</button>
           <button id="recover" hidden>Recover page</button>
           <div id="grants" class="actions" aria-label="Sharing permissions"></div>
-          <div id="recovery-confirmation" hidden>
-            <p>Recovery discards unsaved page state.</p>
-            <button id="recover-confirm">Recover page</button>
-            <button id="recover-cancel">Cancel</button>
+          <div id="recovery-confirmation" role="group" aria-label="Confirm recovery" hidden>
+            <p>Recovery discards unsaved page state. Interrupted actions will not be replayed.</p>
+            <button id="recover-cancel">Keep page</button>
+            <button id="recover-confirm">Recover and discard page state</button>
           </div>
         </div>
       </details>
