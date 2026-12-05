@@ -63,6 +63,8 @@ body { margin: 0; overflow: hidden; }
 .facts strong { flex-basis: 100%; color: var(--text); font-weight: 600; }
 .facts .warning { color: var(--warning); }
 .facts :empty { display: none; }
+.primary { width: 100%; min-height: 30px; background: var(--accent); color: var(--action-ink); font-weight: 600; }
+.primary:hover:enabled { background: var(--accent); filter: brightness(1.08); }
 .rail-heading, .tab-row { display: flex; align-items: center; justify-content: space-between; }
 .rail-heading { margin: 0 0 4px; padding-inline: 7px 0; }
 h1 { margin: 0; font-size: 13px; }

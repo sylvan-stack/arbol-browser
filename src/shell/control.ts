@@ -279,11 +279,12 @@ function render() {
   address.disabled = !idleRequest || (!!tab && !canNavigate);
 
   const hasClients = !!state?.attachments.length;
-  tabActions.hidden = !tab || (!!user && !hasClients && tab.pageAvailability === 'ready');
+  // The group holds sharing and recovery only. Take control stands outside it, in view.
+  tabActions.hidden = !tab || !(tab.visibleTo.length > 0 || (!!user && (hasClients || tab.pageAvailability !== 'ready')));
   if (tabActions.hidden) tabActions.open = false;
   client.hidden = !user || !hasClients;
   button('share').hidden = button('return').hidden = client.hidden;
-  button('take').hidden = !tab || !!user && tab.handoff !== 'taking';
+  button('take').hidden = !tab || !!user;
   button('recover').hidden = !tab || !user || tab.pageAvailability === 'ready';
   button('share').disabled = !canNavigate || !client.value || !!tab?.visibleTo.includes(client.value);
   button('return').disabled = !canNavigate || tab?.pageAvailability !== 'ready' || !tab?.inputReady || !tab.visibleTo.includes(client.value);
