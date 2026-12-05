@@ -1,13 +1,18 @@
 :root {
   color-scheme: dark;
+  /* The shell's one copy of the design system's Redwood tokens, under the tokens' own names (BRW-D54).
+     The Build cannot load the design system, so a value changes here only together with its token. */
   --canvas: oklch(.235 .013 42);
-  --panel: oklch(.275 .013 42);
-  --inset: oklch(.305 .013 42);
-  --border: oklch(.38 .015 42);
+  --panel: oklch(.28 .013 42);
+  --inset: oklch(.325 .013 42);
+  --border: oklch(.385 .016 42);
   --text: #f9f5f0;
   --muted: #d9d0c6;
   --focus: #ffe2b8;
+  --failure: #ffb6b0;
+  --warning: #ffe0a0;
   --accent: oklch(.665 .142 42);
+  --action-ink: #171210;
   /* Keep the website and its input shield aligned with these native offsets. */
   --toolbar-height: 48px;
   --rail-width: 216px;
@@ -126,5 +131,5 @@ summary { border-radius: 6px; padding: 6px; }
 .actions button { text-align: left; }
 p { margin: 6px 4px; color: var(--muted); overflow-wrap: anywhere; }
 p:empty, #grants:empty { display: none; }
-#problem { color: #ffb6b0; }
+#problem { color: var(--failure); }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
