@@ -30,6 +30,13 @@ function profileLabel(id: string): string {
   if (/^seqoya-[0-9a-f]{32}$/.test(id)) return `Seqoya · ${id.slice(-8)}`;
   return id.split('-').map(word => word ? word[0]!.toUpperCase() + word.slice(1) : '').join(' ');
 }
+/** The title sits in a span of its own, which a flex button needs to end it in an ellipsis. */
+function titled(node: HTMLButtonElement, title: string): void {
+  const label = document.createElement('span');
+  label.textContent = title;
+  node.replaceChildren(label);
+  node.title = title;
+}
 function updateProfileControls(): void {
   profileList.setAttribute('aria-busy', String(changingProfile));
 }
@@ -100,8 +107,7 @@ function renderProfiles(): void {
           const node = document.createElement('button');
           node.type = 'button';
           node.className = 'tab';
-          node.textContent = link.title || 'New tab';
-          node.title = node.textContent;
+          titled(node, link.title || 'New tab');
           node.dir = 'auto';
           node.dataset.key = link.id;
           node.onclick = () => { void profileAction({ method: 'open', profile: entry.id, instance: entry.instance, tab: link.id }); };
@@ -228,8 +234,7 @@ function render() {
       const node = document.createElement('button');
       node.type = 'button';
       node.className = 'tab';
-      node.textContent = entry.title;
-      node.title = entry.title;
+      titled(node, entry.title);
       node.dir = 'auto';
       node.dataset.key = entry.id;
       if (entry.id === selected) node.setAttribute('aria-current', 'page');
