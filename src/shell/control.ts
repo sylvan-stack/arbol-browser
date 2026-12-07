@@ -15,7 +15,7 @@ const button = (id: string) => element<HTMLButtonElement>(id);
 const address = element<HTMLInputElement>('address'), client = element<HTMLSelectElement>('client');
 let state: State | undefined, selected = '', synchronized = false, pending = 0, recoveryTab = '';
 let syncTask: Promise<void> | undefined, newestRevision = 0, selecting = false;
-let tabOrder: string[] = [], focusKey = '';
+let tabOrder: string[] = [], focusKey = '', focusOwed = false;
 const requests = new Set<string>();
 const profileList = element('profile-list'), tabList = element('tabs');
 const tabActions = element<HTMLDetailsElement>('tab-actions');
@@ -302,7 +302,18 @@ function render() {
     node.textContent = 'Stop sharing with ' + (state?.attachments.find(entry => entry.id === id)?.label ?? 'disconnected agent');
     node.disabled = !idleRequest; node.onclick = () => { void send('stop_sharing', { client: id }); }; return node;
   }));
-  if (focusKey) [...document.querySelectorAll<HTMLElement>('[data-key]')].find(node => node.dataset.key === focusKey)?.focus();
+  const kept = focusKey ? [...document.querySelectorAll<HTMLElement>('[data-key]')].find(node => node.dataset.key === focusKey) : undefined;
+  if (kept) { kept.focus(); focusOwed = false; }
+  else if ((focus && focus !== document.body) ? left(focus) : focusOwed) {
+    // The control that had focus left the window. The selected tab's title takes focus, or New tab without a tab (BRW-D59).
+    const next = tabList.querySelector<HTMLElement>('.tab[aria-current="page"]') ?? button('new');
+    next.focus();
+    focusOwed = document.activeElement !== next;
+  } else focusOwed = false;
+}
+/** Whether a control is out of the window: removed, hidden, or inside the closed Tab actions group. */
+function left(node: HTMLElement): boolean {
+  return !node.isConnected || !!node.closest('[hidden]') || (node.tagName !== 'SUMMARY' && !!node.closest('details:not([open])'));
 }
 button('new').onclick = () => { void send('new_tab'); };
 let profileRefresh: ReturnType<typeof setTimeout> | undefined;

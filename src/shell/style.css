@@ -156,3 +156,5 @@ p { margin: 6px 4px; color: var(--muted); overflow-wrap: anywhere; }
 p:empty, #grants:empty { display: none; }
 #problem { color: var(--failure); }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+/* On the accent the focus colour is too faint, so the ring of Take control stands outside it, on the panel. */
+.primary:focus-visible { outline-offset: 2px; }
