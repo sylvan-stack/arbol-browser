@@ -14,7 +14,7 @@ export class BrowserFailure extends Error {
  * operation, so no URL, selector, page content or input is repeated here. */
 export class ForegroundWorkRequired extends BrowserFailure {
   constructor(readonly scope: 'tab' | 'window', action?: string) {
-    super({ code: 'control_refused', message: 'Complete this step manually in Arbol Browser.', retryable: false,
+    super({ code: 'request_refused', message: 'Complete this step manually in Arbol Browser.', retryable: false,
       remedy: scope === 'tab'
         ? 'Bring Arbol Browser forward yourself. Use Take control on the requested tab, perform the step, then explicitly Return control.'
         : 'Use the Browser’s own window and tab controls to perform this step yourself.',

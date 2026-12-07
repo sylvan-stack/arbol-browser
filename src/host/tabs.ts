@@ -26,7 +26,7 @@ export interface TabLifecycle {
   changed(): void;
   exhausted(): never;
 }
-export function refused(code: 'control_refused' | 'control_changed' | 'tab_not_found', remedy = 'Read current browser state before trying again.'): BrowserFailure {
+export function refused(code: 'request_refused' | 'state_changed' | 'tab_not_found', remedy = 'Read current browser state before trying again.'): BrowserFailure {
   return new BrowserFailure({ code, message: code === 'tab_not_found' ? 'Tab not found.' : 'The browser control request was refused.',
     retryable: true, remedy });
 }
@@ -88,7 +88,7 @@ export function createTabRegistry(lifecycle: TabLifecycle): TabRegistry {
   };
   const state = (target: TabTarget) => { assertTarget(target); return lifecycle.state(target); };
   const generation = (target: TabTarget, expected: number) => {
-    const value = state(target); if (value.generation !== expected) throw refused('control_changed'); return value;
+    const value = state(target); if (value.generation !== expected) throw refused('state_changed'); return value;
   };
   function prepareRetirement(target: TabTarget): PendingRetirement {
     const pending = retirements.get(target);
@@ -160,13 +160,13 @@ export function createTabRegistry(lifecycle: TabLifecycle): TabRegistry {
       return { action: 'deny' };
     });
     page.view.webContents.on('will-navigate', event => {
-      try { if (!current()) throw refused('control_changed');
+      try { if (!current()) throw refused('state_changed');
         if (agent()) policy.start(event.url, page.view.webContents.getURL()); else userURL(event.url);
         lifecycle.assertAdmission(); }
       catch { event.preventDefault(); }
     });
     page.view.webContents.on('will-frame-navigate', event => {
-      try { if (!current()) throw refused('control_changed');
+      try { if (!current()) throw refused('state_changed');
         if (event.isMainFrame && agent()) agentURL(event.url, page.view.webContents.getURL());
         lifecycle.assertAdmission(); }
       catch { event.preventDefault(); }
@@ -177,7 +177,7 @@ export function createTabRegistry(lifecycle: TabLifecycle): TabRegistry {
       catch { /* Cancellable barriers own refusal; document authority fences an issued load. */ }
     });
     page.view.webContents.on('will-redirect', (event, address, _inPlace, main) => {
-      try { if (!current()) throw refused('control_changed');
+      try { if (!current()) throw refused('state_changed');
         if (main && agent()) policy.redirect(address); else userURL(address);
         lifecycle.assertAdmission(); }
       catch { event.preventDefault(); }
@@ -187,16 +187,16 @@ export function createTabRegistry(lifecycle: TabLifecycle): TabRegistry {
   async function open(window: WindowHost, url: string, creator?: Contract<'browser.ClientIdentity'>,
     inherited?: TabState, inheritedBudget?: PopupBudget, background = false, scope?: AgentOpenScope, opener?: TabTarget): Promise<TabTarget> {
     lifecycle.assertAdmission(); assertWindowHost(window); url = creator ? agentURL(url) : userURL(url);
-    if (windowClosures.has(window)) throw refused('control_refused', 'This browser window is closing.');
+    if (windowClosures.has(window)) throw refused('request_refused', 'This browser window is closing.');
     if (tabs.size >= 64 || [...tabs.values()].filter(tab => tab.page.window === window).length >= 7)
-      throw refused('control_refused', 'A profile can have up to seven open tabs. Close a tab before opening another.');
-    if (creator && !lifecycle.connected(creator.id)) throw refused('control_refused');
-    if (creator && !inheritedBudget && !scope) throw refused('control_refused');
+      throw refused('request_refused', 'A profile can have up to seven open tabs. Close a tab before opening another.');
+    if (creator && !lifecycle.connected(creator.id)) throw refused('request_refused');
+    if (creator && !inheritedBudget && !scope) throw refused('request_refused');
     const budget: PopupBudget | undefined = creator ? inheritedBudget ?? { count: 0, client: creator.id, active: true, ...(scope ? { scope } : {}) } : undefined;
     const scopeCurrent = (source: TabTarget | undefined = opener) => {
       if (budget?.scope) { const result: unknown = budget.scope.assertCurrent(source); if (result !== undefined) return lifecycle.exhausted(); }
     };
-    if (budget && (!budget.active || budget.count >= 10 || budget.client !== creator?.id)) throw refused('control_refused');
+    if (budget && (!budget.active || budget.count >= 10 || budget.client !== creator?.id)) throw refused('request_refused');
     scopeCurrent();
     if (budget) budget.count++; // shared by every descendant; includes the initial agent-open tab
     const physical = { page: window.createPage() };
@@ -223,7 +223,7 @@ export function createTabRegistry(lifecycle: TabLifecycle): TabRegistry {
         const previous = selection.get(window);
         window.select(physical.page, () => {
           if (tabs.get(target.id) !== target || closing.has(target) || windowClosures.has(window) || target.page !== physical.page)
-            throw refused('control_changed');
+            throw refused('state_changed');
           selection.set(window, target);
           try { register(); }
           catch (error) {
@@ -237,7 +237,7 @@ export function createTabRegistry(lifecycle: TabLifecycle): TabRegistry {
       await lifecycle.prepare(target, url);
       scopeCurrent(target);
       assertTarget(target);
-      if (creator && (!lifecycle.connected(creator.id) || state(target).controller.kind !== 'agent')) throw refused('control_changed');
+      if (creator && (!lifecycle.connected(creator.id) || state(target).controller.kind !== 'agent')) throw refused('state_changed');
       lifecycle.changed(); return target;
     } catch (error) {
       // No failed open may retain an unreported lease. Retirement failures remain profile-fatal.
@@ -249,15 +249,15 @@ export function createTabRegistry(lifecycle: TabLifecycle): TabRegistry {
     }
   }
   async function popup(opener: TabTarget, page: PageSurface, url: string) {
-    if (opener.page !== page || page.retirement()) throw refused('control_changed');
+    if (opener.page !== page || page.retirement()) throw refused('state_changed');
     const before = state(opener);
     if (before.controller.kind === 'agent') agentURL(url, page.view.webContents.getURL()); else userURL(url);
-    if (before.handoff !== 'idle') throw refused('control_refused');
+    if (before.handoff !== 'idle') throw refused('request_refused');
     // Popup creation does not silently change the shell's selected tab.
     if (before.controller.kind === 'user') return open(opener.page.window, url, undefined, undefined, undefined, true);
     const action = actions.get(opener);
     if (!action || action.generation !== before.generation || action.budget.client !== before.controller.client ||
-        !action.budget.active || action.budget.count >= 10 || !lifecycle.connected(action.budget.client)) throw refused('control_refused');
+        !action.budget.active || action.budget.count >= 10 || !lifecycle.connected(action.budget.client)) throw refused('request_refused');
     return open(opener.page.window, url, { id: action.budget.client, label: before.controller.label }, before, action.budget, false, undefined, opener);
   }
   const registry: TabRegistry = Object.freeze({
@@ -270,7 +270,7 @@ export function createTabRegistry(lifecycle: TabLifecycle): TabRegistry {
     select(window: WindowHost, id: string) {
       const target = registry.get(id); if (target.page.window !== window) throw refused('tab_not_found');
       const page = target.page;
-      window.select(page, () => { assertTarget(target); if (target.page !== page) throw refused('control_changed'); selection.set(window, target); });
+      window.select(page, () => { assertTarget(target); if (target.page !== page) throw refused('state_changed'); selection.set(window, target); });
       return target;
     },
     selected: (window: WindowHost) => selection.get(window),
@@ -281,13 +281,13 @@ export function createTabRegistry(lifecycle: TabLifecycle): TabRegistry {
       const physical = bindings.get(target), retired = original.retirement(), state = lifecycle.state(target);
       if (!physical || physical.page !== original || original === replacement || !retired || closing.has(target) ||
           replacement.window !== original.window || replacement.session !== original.session || replacement.retirement() ||
-          state.controller.kind !== 'user' || state.handoff !== 'idle') throw refused('control_changed');
+          state.controller.kind !== 'user' || state.handoff !== 'idle') throw refused('state_changed');
       assertPageRetirement(original, retired);
       // The authentic receipt already owns original destroyed/detached proof.
       // Pinned WebContentsView clears its getter after destruction.
-      if (retired.phase !== 'retired') throw refused('control_refused');
+      if (retired.phase !== 'retired') throw refused('request_refused');
       if (assignedPages.has(replacement) || replacementReservations.has(replacement) || !original.window.owns(replacement))
-        throw refused('control_refused');
+        throw refused('request_refused');
       const reservation = Object.freeze({ target, original, replacement }); replacementReservations.set(replacement, reservation);
       const binding = replacement.binding();
       if (!binding.blocked || binding.retired || binding.webContentsId !== replacement.view.webContents.id ||
@@ -299,9 +299,9 @@ export function createTabRegistry(lifecycle: TabLifecycle): TabRegistry {
         check();
         if (tabs.get(target.id) !== target || closing.has(target) || windowClosures.has(window) || physical.page !== original ||
             replacementReservations.get(replacement) !== reservation || !window.owns(replacement) || assignedPages.has(replacement) ||
-            (selection.get(window) === target) !== selected || (selected && window.selected() !== replacement)) throw refused('control_changed');
+            (selection.get(window) === target) !== selected || (selected && window.selected() !== replacement)) throw refused('state_changed');
         const state = lifecycle.state(target);
-        if (state.controller.kind !== 'user' || state.handoff !== 'idle') throw refused('control_changed');
+        if (state.controller.kind !== 'user' || state.handoff !== 'idle') throw refused('state_changed');
         physical.page = replacement; assignedPages.add(replacement); replacementReservations.delete(replacement); actions.delete(target);
         // After publication starts, uncertainty is fatal rather than rollback.
         window.guardRetirementTransition(publish);
@@ -314,14 +314,14 @@ export function createTabRegistry(lifecycle: TabLifecycle): TabRegistry {
     closeUser(window: WindowHost, id: string, expected: number) {
       const target = tabs.get(id); if (!target || target.page.window !== window) throw refused('tab_not_found');
       const pending = retirements.get(target);
-      if (pending) { if (pending.generation !== expected) throw refused('control_changed'); return pending.promise; }
+      if (pending) { if (pending.generation !== expected) throw refused('state_changed'); return pending.promise; }
       generation(target, expected); return retire(target);
     },
     async closeAgent(client: string, id: string, expected: number) {
       const target = registry.get(id), current = state(target);
       if (!lifecycle.connected(client) || !current.visibleTo.includes(client)) throw refused('tab_not_found');
       generation(target, expected);
-      if (current.controller.kind !== 'agent' || current.controller.client !== client) throw refused('control_refused');
+      if (current.controller.kind !== 'agent' || current.controller.client !== client) throw refused('request_refused');
       await retire(target);
     },
     retireWindowTabs,
@@ -336,7 +336,7 @@ export function createTabRegistry(lifecycle: TabLifecycle): TabRegistry {
     },
     beginPopupAction(target: TabTarget, expected: number) {
       const current = generation(target, expected);
-      if (actions.has(target) || current.controller.kind !== 'agent' || !lifecycle.connected(current.controller.client)) throw refused('control_refused');
+      if (actions.has(target) || current.controller.kind !== 'agent' || !lifecycle.connected(current.controller.client)) throw refused('request_refused');
       const action = { generation: expected, budget: { client: current.controller.client, count: 0, active: true } };
       actions.set(target, action);
       return () => finishBudget(action.budget);

@@ -6,7 +6,7 @@ export type TargetUse = 'click' | 'key' | 'type' | 'scroll' | 'drag';
 export interface TargetPoint { readonly x: number; readonly y: number }
 const nativePickerTypes = new Set(['file', 'color', 'date', 'datetime-local', 'month', 'time', 'week']);
 function unsuitable(): never {
-  throw new BrowserFailure({ code: 'control_refused', message: 'The original target cannot accept this operation.', retryable: true,
+  throw new BrowserFailure({ code: 'request_refused', message: 'The original target cannot accept this operation.', retryable: true,
     remedy: 'Inspect current page state or use Take control.' });
 }
 /** Classification and the original reference signature precede AX suitability.

@@ -34,7 +34,7 @@ interface Job {
 interface SharedCandidate { target: TabTarget; page: PageSurface; contents: WebContents; receipt: HostDocument; frames: readonly PhysicalFrame[] }
 class RecoveryFailure extends BrowserFailure {
   constructor(readonly recoveryReason: string) {
-    super({ code: 'control_refused', message: 'The page could not be recovered.', retryable: true,
+    super({ code: 'request_refused', message: 'The page could not be recovered.', retryable: true,
       remedy: `Recovery stopped (${recoveryReason}). The original failure is retained. Unsaved page state may be lost; try another explicit recovery.` });
   }
 }
@@ -50,12 +50,12 @@ export class PageRecovery {
     readonly preparePage: (target: TabTarget, guard: () => void, transition?: RecoveryTransition) => Promise<() => void>) {
     assertNativeFailureBoundary(host.authority.boundary);
     if (host.authority.documents !== documents || health.documents !== documents || health.owner !== host.authority)
-      throw refused('control_refused');
+      throw refused('request_refused');
   }
   bind(registry: TabRegistry): void {
-    assertTabRegistry(registry); if (this.registry && this.registry !== registry) throw refused('control_refused'); this.registry = registry;
+    assertTabRegistry(registry); if (this.registry && this.registry !== registry) throw refused('request_refused'); this.registry = registry;
   }
-  private tabs(): TabRegistry { if (!this.registry) throw refused('control_refused'); assertTabRegistry(this.registry); return this.registry; }
+  private tabs(): TabRegistry { if (!this.registry) throw refused('request_refused'); assertTabRegistry(this.registry); return this.registry; }
   private native(): void { assertNativeFailureBoundary(this.host.authority.boundary); }
   report(target: TabTarget): RecoveryReport | undefined {
     if (this.host.authority.wasClosed(target)) return; return this.reports.get(target);
@@ -206,10 +206,10 @@ export class PageRecovery {
   }
   async recover(target: TabTarget, expected: number, context: { readonly deadline: number; assertCurrent(): void }): Promise<void> {
     this.native(); const tabs = this.tabs(), owner = this.host.authority, original = target.page;
-    if (this.pending.has(target) || tabs.get(target.id) !== target || tabs.selected(original.window) !== target) throw refused('control_refused');
+    if (this.pending.has(target) || tabs.get(target.id) !== target || tabs.selected(original.window) !== target) throw refused('request_refused');
     const before = owner.expected(target, expected);
     if (before.controller.kind !== 'user' || before.handoff !== 'idle' || before.inputReady || before.pageAvailability === 'ready')
-      throw refused('control_refused');
+      throw refused('request_refused');
     const deadline = Math.min(context.deadline, performance.now() + 8000), workDeadline = deadline - 1000;
     if (performance.now() >= workDeadline) throw recoveryFailed('timeout');
     const checkContext = () => { const result: unknown = context.assertCurrent(); if (result !== undefined) return owner.exhausted(); };
@@ -280,7 +280,7 @@ export class PageRecovery {
           affectedTabs: this.health.affectedTabs(attempt), changedDuringStop: Object.freeze([...changed]),
           frameEffects: Object.freeze(effects.map(effect => Object.freeze(effect))) })); owner.changed();
       }
-      if (error instanceof BrowserFailure && error.detail.code === 'control_changed') throw error;
+      if (error instanceof BrowserFailure && error.detail.code === 'state_changed') throw error;
       throw recoveryFailed(reason);
     } finally {
       job.active = false; if (this.pending.get(target) === job) this.pending.delete(target);

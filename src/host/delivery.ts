@@ -24,7 +24,7 @@ interface ClassifiedFailureProof { stamp: AuthorityStamp; mutation: boolean }
 export function responseBytes(id: string, success: boolean, value: unknown): Buffer {
   const response = success ? { wire: 1, id, ok: true, result: value } : { wire: 1, id, ok: false, error: value };
   const bytes = Buffer.from(JSON.stringify(response) + '\n', 'utf8');
-  if (bytes.length - 1 > 8 * 1024 * 1024) throw new BrowserFailure({ code: 'control_refused',
+  if (bytes.length - 1 > 8 * 1024 * 1024) throw new BrowserFailure({ code: 'request_refused',
     message: 'The response exceeds browser transport capacity.', retryable: true,
     remedy: 'Request less page content after inspecting current state.' });
   return bytes;

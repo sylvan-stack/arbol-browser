@@ -50,7 +50,7 @@ export interface ProtectedDispatchPort extends Omit<DispatchPort, 'commit'> {
     write: (bytes: Uint8Array, commit: () => void, finished: () => void) => void): void;
 }
 export function capacityFailure(): BrowserFailure {
-  return new BrowserFailure({ code: 'control_refused', message: 'Browser capacity is exhausted.',
+  return new BrowserFailure({ code: 'request_refused', message: 'Browser capacity is exhausted.',
     retryable: true, remedy: 'Wait for outstanding work to settle, then inspect fresh state.' });
 }
 export function sanitizedLabel(value: string): string {

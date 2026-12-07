@@ -94,7 +94,7 @@ async function createManaged(id: string, request: string | undefined, platform: 
           return { profile: { ...existing.record }, created: false };
         throw profileUnavailable();
       }
-      if (records.length >= MAX_PROFILES) throw new BrowserFailure({ code: 'control_refused',
+      if (records.length >= MAX_PROFILES) throw new BrowserFailure({ code: 'request_refused',
         message: 'The profile registry is at capacity.', retryable: false,
         remedy: 'Remove an unused profile explicitly before creating another.' });
       const created = await publishProfile(registry, newRecord(id, request), deadline, signal);

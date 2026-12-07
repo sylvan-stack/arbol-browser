@@ -135,7 +135,7 @@ export class TabAuthority {
   connect(identity: Readonly<Contract<'browser.ClientIdentity'>>, signal: AbortSignal): void {
     this.assertAdmission();
     if (!validator('browser.ClientIdentity')(identity) || signal.aborted || this.issued.has(identity.id) ||
-        this.connections.size >= 32) throw refused('control_refused');
+        this.connections.size >= 32) throw refused('request_refused');
     if (this.issued.size >= 1000000) return this.exhausted();
     this.issued.add(identity.id); this.connections.set(identity.id, { identity, signal }); this.changed();
   }
@@ -185,7 +185,7 @@ export class TabAuthority {
     else {
       // Native binding callbacks can synchronously disconnect the creator.
       // This is a refused tentative open, not an uncertain native binding.
-      if (!this.connected(initial.controller.client)) throw refused('control_refused');
+      if (!this.connected(initial.controller.client)) throw refused('request_refused');
       if (!grants.has(initial.controller.client)) return this.exhausted();
     }
     this.issued.add(target.id); this.ids.set(target.id, target);
@@ -206,7 +206,7 @@ export class TabAuthority {
   expected(target: TabTarget, expected: number): TabState {
     this.assertAdmission(); const entry = this.entry(target);
     if (entry.closed) throw refused('tab_not_found');
-    if (entry.generation !== expected) throw refused('control_changed'); return this.state(target);
+    if (entry.generation !== expected) throw refused('state_changed'); return this.state(target);
   }
   visible(target: TabTarget, recipient: string): TabState {
     this.assertAdmission(); const entry = this.entry(target);
@@ -214,7 +214,7 @@ export class TabAuthority {
   }
   owner(target: TabTarget, recipient: string, generation: number): TabState {
     this.visible(target, recipient); const state = this.expected(target, generation);
-    if (state.controller.kind !== 'agent' || state.controller.client !== recipient) throw refused('control_refused');
+    if (state.controller.kind !== 'agent' || state.controller.client !== recipient) throw refused('request_refused');
     return state;
   }
   subscribe(listener: () => void): () => void { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
@@ -245,7 +245,7 @@ export class TabAuthority {
   }
   grant(target: TabTarget, recipient: string, expected: number): void {
     const state = this.expected(target, expected); this.attachment(recipient);
-    if (state.controller.kind !== 'user' || state.handoff !== 'idle') throw refused('control_refused');
+    if (state.controller.kind !== 'user' || state.handoff !== 'idle') throw refused('request_refused');
     this.entry(target).grants.add(recipient);
   }
   revoke(target: TabTarget, recipient: string): void {
@@ -253,7 +253,7 @@ export class TabAuthority {
   }
   beginTake(target: TabTarget, expected: number, fault?: DocumentFault): void {
     this.expected(target, expected); const entry = this.entry(target);
-    if (entry.handoff !== 'idle' || entry.controller.kind !== 'agent') throw refused('control_refused');
+    if (entry.handoff !== 'idle' || entry.controller.kind !== 'agent') throw refused('request_refused');
     if (fault) this.latchFault(target, fault);
     this.takes.set(target, { owner: entry.controller.client, from: entry.generation, to: this.increment(entry.generation),
       recipientEpoch: entry.recipients.get(entry.controller.client) ?? 0 });
@@ -287,7 +287,7 @@ export class TabAuthority {
   beginRecovery(target: TabTarget, expected: number): RecoveryTransition {
     const state = this.expected(target, expected), entry = this.entry(target);
     if (state.controller.kind !== 'user' || state.handoff !== 'idle' || state.inputReady || state.pageAvailability === 'ready' ||
-        this.activeRecoveries.has(target)) throw refused('control_refused');
+        this.activeRecoveries.has(target)) throw refused('request_refused');
     const transition = Object.freeze({ target, original: target.page, generation: this.increment(entry.generation) });
     this.recoveries.set(transition, { entry, availability: entry.fault ?? entry.availability, phase: 'retiring' });
     this.activeRecoveries.set(target, transition);
@@ -344,7 +344,7 @@ export class TabAuthority {
   publishReturn(target: TabTarget, recipient: string, expected: number, document: DocumentReceipt): void {
     const state = this.expected(target, expected); this.attachment(recipient); this.assertDocument(target, document);
     if (state.controller.kind !== 'user' || state.handoff !== 'idle' || !state.visibleTo.includes(recipient) || !document.ready)
-      throw refused('control_refused');
+      throw refused('request_refused');
     const entry = this.entry(target); entry.generation = this.increment(entry.generation);
     entry.controller = { kind: 'agent', client: recipient, label: this.attachment(recipient).label };
     let admissions = this.admissions.get(target); if (!admissions) { admissions = new Map(); this.admissions.set(target, admissions); }
@@ -371,31 +371,31 @@ export class TabAuthority {
   private mint(kind: CompletedTransition['kind'], target: TabTarget, recipient: string, request: string,
     action: string, fromGeneration: number, generation: number): CompletedTransition {
     this.assertAdmission(); this.attachment(recipient);
-    if (!this.knowsAction(action) || !validator('browser.RequestId')(request)) throw refused('control_refused');
+    if (!this.knowsAction(action) || !validator('browser.RequestId')(request)) throw refused('request_refused');
     const receipt = Object.freeze({ kind, target, recipient, request, action, fromGeneration, generation,
       recipientEpoch: this.entries.get(target)?.recipients.get(recipient) ?? 0 });
     this.receipts.add(receipt); return receipt;
   }
   completedOpen(target: TabTarget, recipient: string, request: string, action: string): CompletedTransition {
     this.capture(target, recipient, 1, true);
-    if (this.creators.get(target) !== recipient) throw refused('control_changed');
+    if (this.creators.get(target) !== recipient) throw refused('state_changed');
     return this.mint('open', target, recipient, request, action, 0, 1);
   }
   completedRelease(target: TabTarget, recipient: string, request: string, action: string, from: number): CompletedTransition {
     const transition = this.takes.get(target), state = this.state(target);
     if (!transition || transition.owner !== recipient || transition.from !== from || transition.to !== state.generation ||
         state.controller.kind !== 'user' || state.handoff !== 'idle' || this.wasClosed(target) || !this.entry(target).grants.has(recipient) ||
-        (this.entry(target).recipients.get(recipient) ?? 0) !== transition.recipientEpoch) throw refused('control_changed');
+        (this.entry(target).recipients.get(recipient) ?? 0) !== transition.recipientEpoch) throw refused('state_changed');
     const retired = target.page.retirement();
-    if (retired) { assertPageRetirement(target.page, retired); if (retired.phase !== 'retired') throw refused('control_changed'); }
-    else if (!state.inputReady || target.page.binding().blocked) throw refused('control_changed');
+    if (retired) { assertPageRetirement(target.page, retired); if (retired.phase !== 'retired') throw refused('state_changed'); }
+    else if (!state.inputReady || target.page.binding().blocked) throw refused('state_changed');
     return this.mint('release', target, recipient, request, action, from, state.generation);
   }
   completedClose(target: TabTarget, recipient: string, request: string, action: string, from: number): CompletedTransition {
     const transition = this.closes.get(target), retired = target.page.retirement();
     if (!transition || transition.owner !== recipient || transition.from !== from || !this.wasClosed(target) ||
-        this.entries.has(target) || !retired) throw refused('control_changed');
-    assertPageRetirement(target.page, retired); if (retired.phase !== 'retired') throw refused('control_changed');
+        this.entries.has(target) || !retired) throw refused('state_changed');
+    assertPageRetirement(target.page, retired); if (retired.phase !== 'retired') throw refused('state_changed');
     return this.mint('close', target, recipient, request, action, from, transition.to);
   }
   verifyTransition(receipt: CompletedTransition, kind: CompletedTransition['kind'], recipient: string,
@@ -403,18 +403,18 @@ export class TabAuthority {
     this.assertAdmission();
     if (!this.receipts.has(receipt) || receipt.kind !== kind || receipt.recipient !== recipient || receipt.request !== request ||
         (tab !== undefined && receipt.target.id !== tab) || (generation !== undefined && receipt.fromGeneration !== generation))
-      throw refused('control_changed');
+      throw refused('state_changed');
     if (kind === 'close') {
       const retired = receipt.target.page.retirement();
-      if (!this.wasClosed(receipt.target) || this.entries.has(receipt.target) || !retired) throw refused('control_changed');
-      assertPageRetirement(receipt.target.page, retired); if (retired.phase !== 'retired') throw refused('control_changed');
+      if (!this.wasClosed(receipt.target) || this.entries.has(receipt.target) || !retired) throw refused('state_changed');
+      assertPageRetirement(receipt.target.page, retired); if (retired.phase !== 'retired') throw refused('state_changed');
     } else if (kind === 'open') this.owner(receipt.target, recipient, receipt.generation);
     else {
       const state = this.state(receipt.target);
       const entry = this.entry(receipt.target);
       if (this.wasClosed(receipt.target) || state.generation !== receipt.generation || state.controller.kind !== 'user' || state.handoff !== 'idle' ||
           !entry.grants.has(recipient) || (entry.recipients.get(recipient) ?? 0) !== receipt.recipientEpoch)
-        throw refused('control_changed');
+        throw refused('state_changed');
     }
   }
   closeAdmission(): void {
@@ -424,11 +424,11 @@ export class TabAuthority {
   }
   document(target: TabTarget, requireReady = true): DocumentReceipt {
     this.assertAdmission(); const entry = this.entry(target);
-    if (entry.closed || entry.retired) throw refused('control_refused');
+    if (entry.closed || entry.retired) throw refused('request_refused');
     const receipt = this.documents.current(target); this.assertDocument(target, receipt);
     if (receipt.page !== target.page || !Number.isSafeInteger(receipt.epoch) || receipt.epoch < 1 ||
         !validator('browser.NavigationId')(receipt.navigation)) return this.exhausted();
-    if (requireReady && (!receipt.ready || receipt.availability !== 'ready')) throw refused('control_refused');
+    if (requireReady && (!receipt.ready || receipt.availability !== 'ready')) throw refused('request_refused');
     return receipt;
   }
   refreshDocument(target: TabTarget): DocumentReceipt {
@@ -446,7 +446,7 @@ export class TabAuthority {
   beginContinuation(stamp: AuthorityStamp, action: string, operation: string): NavigationContinuation {
     this.check(stamp, true);
     if (!this.issued.has(action) || !validator('browser.ActionId')(action) || this.activeContinuations.has(stamp.target))
-      throw refused('control_refused');
+      throw refused('request_refused');
     const token = Object.freeze({ target: stamp.target, action });
     this.continuations.set(token, { stamp, operation, valid: true, used: false });
     this.activeContinuations.set(stamp.target, token); return token;
@@ -529,14 +529,14 @@ export class TabAuthority {
   /** Only the verified native/readiness adapter may publish initial readiness. */
   prepared(target: TabTarget, receipt: DocumentReceipt): void {
     this.assertDocument(target, receipt); const entry = this.entry(target);
-    if (receipt !== this.document(target) || entry.closed || entry.fault || entry.handoff !== 'idle' || this.activeRecoveries.has(target)) throw refused('control_changed');
+    if (receipt !== this.document(target) || entry.closed || entry.fault || entry.handoff !== 'idle' || this.activeRecoveries.has(target)) throw refused('state_changed');
     entry.document = receipt; entry.ready = true; entry.availability = 'ready';
   }
   capture(target: TabTarget, recipient: string, generation?: number, mutation = false): AuthorityStamp {
     const state = this.visible(target, recipient);
-    if (generation !== undefined && state.generation !== generation) throw refused('control_changed');
+    if (generation !== undefined && state.generation !== generation) throw refused('state_changed');
     if (mutation) this.owner(target, recipient, generation ?? state.generation);
-    if (state.controller.kind !== 'agent' || state.handoff !== 'idle' || !state.inputReady) throw refused('control_refused');
+    if (state.controller.kind !== 'agent' || state.handoff !== 'idle' || !state.inputReady) throw refused('request_refused');
     const document = this.document(target), entry = this.entry(target);
     if (entry.document !== document) throw staleSnapshot();
     const binding = target.page.binding();

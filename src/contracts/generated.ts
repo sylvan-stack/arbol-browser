@@ -19,7 +19,7 @@ export interface ContractTypes {
   "browser.Url": string;
   "browser.SafeUrl": string;
   "browser.ClientLabel": string;
-  "browser.ErrorCode": "invalid_input" | "profile_not_found" | "profile_unavailable" | "browser_unavailable" | "tab_not_found" | "control_refused" | "control_changed" | "stale_snapshot" | "snapshot_truncated" | "navigation_failed" | "unsupported" | "internal";
+  "browser.ErrorCode": "invalid_input" | "profile_not_found" | "profile_unavailable" | "browser_unavailable" | "tab_not_found" | "request_refused" | "state_changed" | "stale_snapshot" | "snapshot_truncated" | "navigation_failed" | "unsupported" | "internal";
   "browser.BrowserError": { "code": ContractTypes["browser.ErrorCode"]; "message": string; "retryable": boolean; "remedy"?: string; "action"?: ContractTypes["browser.ActionId"]; "dispatchOutcome"?: ContractTypes["browser.Outcome"]; "controller"?: ContractTypes["browser.Controller"]; "controlGeneration"?: ContractTypes["browser.Generation"]; };
   "browser.ErrorResult": { "error": ContractTypes["browser.BrowserError"]; };
   "browser.ClientIdentity": { "id": ContractTypes["browser.AttachmentId"]; "label": ContractTypes["browser.ClientLabel"]; };

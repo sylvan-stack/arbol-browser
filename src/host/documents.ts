@@ -363,7 +363,7 @@ export class HostDocuments implements DocumentAuthority {
   async navigateUser(target: TabTarget, address: string | 'back' | 'forward' | 'reload',
     context: { readonly signal: AbortSignal; readonly deadline: number; assertCurrent(): void }): Promise<void> {
     const record = this.records.get(target);
-    if (!record || !this.alive(record) || record.fault || record.load) throw refused('control_refused');
+    if (!record || !this.alive(record) || record.fault || record.load) throw refused('request_refused');
     const job: Job = { active: true, controller: new AbortController() }; record.load = job;
     const guard = () => {
       const result: unknown = context.assertCurrent(); if (result !== undefined) return this.authority().exhausted();
@@ -379,7 +379,7 @@ export class HostDocuments implements DocumentAuthority {
           try { guard(); if (event.kind === 'ready') resolve(); } catch (error) { reject(error); }
         });
         timer = setTimeout(() => { job.active = false; reject(navigationFailed()); }, Math.max(1, context.deadline - performance.now()));
-        abort = () => { job.active = false; reject(refused('control_changed')); };
+        abort = () => { job.active = false; reject(refused('state_changed')); };
         context.signal.addEventListener('abort', abort, { once: true });
       });
       void complete.catch(() => {});

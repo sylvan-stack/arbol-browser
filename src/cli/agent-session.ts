@@ -25,7 +25,7 @@ export interface AgentSessionOptions {
 }
 
 const malformedReply = () => new BrowserFailure({ code: 'internal', message: 'Invalid Browser reply.', retryable: false }, 70);
-const full = () => new BrowserFailure({ code: 'control_refused', message: 'Browser request capacity is exhausted.', retryable: false });
+const full = () => new BrowserFailure({ code: 'request_refused', message: 'Browser request capacity is exhausted.', retryable: false });
 
 function encode(frame: Contract<'wire.CliAgentReady'> | Contract<'wire.CliAgentReply'> | Contract<'wire.CliAgentError'>): Buffer {
   return Buffer.from(JSON.stringify(frame) + '\n', 'utf8');

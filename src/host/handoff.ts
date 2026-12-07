@@ -50,13 +50,13 @@ export interface HandoffOperations {
 interface PendingTake { expected: number; promise: Promise<HandoffResult>; page: PageSurface }
 /** A local wait expiring says nothing about the original operation's safety. */
 export async function bounded<T>(deadline: number, work: () => Promise<T>): Promise<T> {
-  if (performance.now() >= deadline) throw refused('control_refused');
+  if (performance.now() >= deadline) throw refused('request_refused');
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const result = await Promise.race([work(), new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => reject(refused('control_refused')), Math.max(1, deadline - performance.now()));
+      timer = setTimeout(() => reject(refused('request_refused')), Math.max(1, deadline - performance.now()));
     })]);
-    if (performance.now() >= deadline) throw refused('control_refused'); return result;
+    if (performance.now() >= deadline) throw refused('request_refused'); return result;
   } finally { if (timer) clearTimeout(timer); }
 }
 /** The one host Take path. No default operation, native or readiness provider. */
@@ -139,14 +139,14 @@ export class HandoffController {
       await this.waitRetirement(target, this.original(target)); this.retired(target);
     } catch { return this.authority.exhausted(); }
     // This is genuine same-original Close, not a successful old Take reply.
-    throw refused('control_changed');
+    throw refused('state_changed');
   }
   take(target: TabTarget, expected: number, fault?: DocumentFault): Promise<HandoffResult> {
     this.authority.assertAdmission();
     if (this.authority.wasClosed(target)) throw refused('tab_not_found');
     const existing = this.pending.get(target);
     if (existing) {
-      if (expected !== existing.expected && expected !== existing.expected + 1) throw refused('control_changed');
+      if (expected !== existing.expected && expected !== existing.expected + 1) throw refused('state_changed');
       if (fault) {
         this.authority.pageFailed(target, fault);
         if (!this.authority.wasClosed(target) && target.page === existing.page && !existing.page.retirement()) this.mark(target, true);
@@ -154,7 +154,7 @@ export class HandoffController {
       return existing.promise;
     }
     const before = this.authority.expected(target, expected);
-    if (before.controller.kind !== 'agent' || before.handoff !== 'idle') throw refused('control_refused');
+    if (before.controller.kind !== 'agent' || before.handoff !== 'idle') throw refused('request_refused');
     let resolve!: (value: HandoffResult) => void, reject!: (error: unknown) => void;
     const promise = new Promise<HandoffResult>((yes, no) => { resolve = yes; reject = no; });
     // Record before invalidators, native calls or state publication can reenter.
@@ -228,7 +228,7 @@ export class HandoffController {
     if (state.controller.kind === 'agent' || state.handoff === 'taking')
       return this.take(target, state.generation, fault).then(() => {});
     this.authority.pageFailed(target, fault);
-    if (target.page !== page) throw refused('control_changed');
+    if (target.page !== page) throw refused('state_changed');
     const retired = page.retirement();
     if (retired) return this.waitRetirement(target, page).then(() => { this.retired(target); });
     this.mark(target, true); this.authority.changed(); return Promise.resolve();
@@ -253,26 +253,26 @@ export class HandoffController {
     const attachment = this.authority.attachment(recipient);
     if (!this.selected(target) || state.controller.kind !== 'user' || state.handoff !== 'idle' ||
         !state.visibleTo.includes(recipient) || !state.inputReady || state.pageAvailability !== 'ready' ||
-        this.operations.unsafe(target) || target.page.retirement()) throw refused('control_refused');
+        this.operations.unsafe(target) || target.page.retirement()) throw refused('request_refused');
     const document = this.authority.document(target);
     const before = target.page.binding();
     if (before.blocked || before.retired) return this.authority.exhausted();
     const interaction = this.authority.boundary.native.ownership.interactionState(bindingKey(before));
     if (interaction.busy || interaction.buttons || interaction.pressedButtons || interaction.wheel || interaction.momentum ||
         interaction.htmlSource || interaction.htmlTarget || interaction.marked)
-      throw refused('control_refused', 'Finish or cancel the current interaction, then Return control.');
+      throw refused('request_refused', 'Finish or cancel the current interaction, then Return control.');
     // Providers may check facts; none can schedule a deferred grant. Recheck
     // selection, recipient and document immediately before the native commit.
     this.authority.assertDocument(target, document);
     this.authority.expected(target, expected);
     if (!this.selected(target) || this.authority.attachment(recipient) !== attachment ||
-        !this.authority.state(target).visibleTo.includes(recipient)) throw refused('control_changed');
+        !this.authority.state(target).visibleTo.includes(recipient)) throw refused('state_changed');
     assertCapability?.();
     this.mark(target, true);
     this.authority.publishReturn(target, recipient, expected, document);
     this.authority.changed();
     const after = this.authority.owner(target, recipient, expected + 1);
-    if (after.handoff !== 'idle' || this.authority.document(target) !== document) throw refused('control_changed');
+    if (after.handoff !== 'idle' || this.authority.document(target) !== document) throw refused('state_changed');
     return { state: after };
   }
 }
@@ -358,7 +358,7 @@ export function createOwnershipHost(boundary: NativeFailureBoundary, documents: 
     const generation = authority.state(target).generation;
     const assertCurrent = () => {
       authority.expected(target, generation); authority.assertDocument(target, document);
-      if (target.page !== document.page || target.page.retirement() || performance.now() >= deadline) throw refused('control_changed');
+      if (target.page !== document.page || target.page.retirement() || performance.now() >= deadline) throw refused('state_changed');
     };
     assertCurrent(); await operations.leaveAgentMode(target, document, deadline, { generation, assertCurrent }); assertCurrent();
   });
@@ -396,7 +396,7 @@ export function createOwnershipHost(boundary: NativeFailureBoundary, documents: 
     const mutation = !['browser_snapshot', 'browser_screenshot'].includes(params.name);
     const stamp = authority.capture(target, recipient, args.controlGeneration, mutation);
     if (mutation) {
-      if (!('snapshot' in args)) throw refused('control_refused'); authority.requireSnapshot(args.snapshot, stamp);
+      if (!('snapshot' in args)) throw refused('request_refused'); authority.requireSnapshot(args.snapshot, stamp);
     } else {
       if (params.name === 'browser_screenshot' && 'snapshot' in args) authority.requireSnapshot(args.snapshot, stamp, false);
       if ('root' in args && args.root) authority.requireSnapshot(args.root.snapshot, stamp, false);
@@ -405,7 +405,7 @@ export function createOwnershipHost(boundary: NativeFailureBoundary, documents: 
   const markPrepared = (target: TabTarget, generation: number, receipt: DocumentReceipt) => {
     const beforeState = authority.expected(target, generation); authority.assertDocument(target, receipt);
     if (!receipt.ready || receipt.availability !== 'ready' || authority.faultAvailability(target) || beforeState.handoff !== 'idle')
-      throw refused('control_refused');
+      throw refused('request_refused');
     if (beforeState.inputReady && beforeState.pageAvailability === 'ready' && authority.document(target) === receipt) return;
     if (beforeState.controller.kind === 'agent') authority.owner(target, beforeState.controller.client, generation);
     const page = target.page;
@@ -443,7 +443,7 @@ export function createOwnershipHost(boundary: NativeFailureBoundary, documents: 
       if (initial.has(target) || authority.knowsTarget(target)) return authority.exhausted();
       initial.set(target, { page: target.page, closed: false });
       live();
-      if (state.controller.kind === 'agent' && !authority.connected(state.controller.client)) throw refused('control_refused');
+      if (state.controller.kind === 'agent' && !authority.connected(state.controller.client)) throw refused('request_refused');
       authority.register(target, state); initial.delete(target);
     },
     state: target => authority.state(target),
@@ -467,7 +467,7 @@ export function createOwnershipHost(boundary: NativeFailureBoundary, documents: 
         const guarded = () => {
           assertCurrent();
           if (before.controller.kind === 'agent') authority.owner(target, before.controller.client, generation);
-          else if (authority.state(target).controller.kind !== 'user') throw refused('control_changed');
+          else if (authority.state(target).controller.kind !== 'user') throw refused('state_changed');
         };
         if (operations.preparePage) {
           const consume = await operations.preparePage(target, guarded);
@@ -552,10 +552,10 @@ export function createOwnershipHost(boundary: NativeFailureBoundary, documents: 
     assertCurrent(source) {
       live(); delivery.assertContext(context);
       if (record.cancelled || context.signal.aborted || context.attachment?.id !== record.recipient ||
-          (!record.committed && opens.get(context)?.get(record.request) !== record)) throw refused('control_changed');
+          (!record.committed && opens.get(context)?.get(record.request) !== record)) throw refused('state_changed');
       let current = source;
       while (current) {
-        if (record.failedRoots.has(current)) throw refused('control_changed');
+        if (record.failedRoots.has(current)) throw refused('state_changed');
         const captured = record.targets.get(current); if (!captured) return authority.exhausted(); current = captured.parent;
       }
     },
@@ -634,7 +634,7 @@ export function createOwnershipHost(boundary: NativeFailureBoundary, documents: 
       await bounded(deadline, () => queue.prepare(target, generation, async (signal, guard) => {
         const assertCurrent = () => {
           guard(); const state = authority.expected(target, generation);
-          if (!active || performance.now() >= deadline || state.controller.kind !== 'user' || state.handoff !== 'idle') throw refused('control_changed');
+          if (!active || performance.now() >= deadline || state.controller.kind !== 'user' || state.handoff !== 'idle') throw refused('state_changed');
         };
         await operations.user(request, target, { signal, deadline, assertCurrent }); assertCurrent();
         const receipt = authority.refreshDocument(target); if (receipt.ready) markPrepared(target, generation, receipt);
@@ -648,7 +648,7 @@ export function createOwnershipHost(boundary: NativeFailureBoundary, documents: 
     execute(request, target): Promise<HandoffResult> {
       live();
       if (!('tab' in request.params) || !('controlGeneration' in request.params) || request.params.tab !== target.id ||
-          tabs().get(target.id) !== target || tabs().selected(target.page.window) !== target) throw refused('control_refused');
+          tabs().get(target.id) !== target || tabs().selected(target.page.window) !== target) throw refused('request_refused');
       const generation = request.params.controlGeneration;
       if (request.method === 'take') return handoff.take(target, generation);
       const state = authority.expected(target, generation);
@@ -665,7 +665,7 @@ export function createOwnershipHost(boundary: NativeFailureBoundary, documents: 
             if (target.page !== page || tabs().selected(page.window) !== target || page.retirement() ||
                 state.controller.kind !== 'user' || state.handoff !== 'idle' || !state.inputReady ||
                 !state.visibleTo.includes(recipient) || authority.attachment(recipient) !== attachment)
-              throw refused('control_changed');
+              throw refused('state_changed');
             authority.assertDocument(target, document);
           };
           guard();
@@ -674,22 +674,22 @@ export function createOwnershipHost(boundary: NativeFailureBoundary, documents: 
           });
         }
         case 'user_navigate': case 'back': case 'forward': case 'reload':
-          if (state.controller.kind !== 'user' || state.handoff !== 'idle') throw refused('control_refused');
+          if (state.controller.kind !== 'user' || state.handoff !== 'idle') throw refused('request_refused');
           return userJob(request, target);
         case 'recover': {
-          if (state.controller.kind !== 'user' || state.handoff !== 'idle') throw refused('control_refused');
+          if (state.controller.kind !== 'user' || state.handoff !== 'idle') throw refused('request_refused');
           const original = target.page, deadline = performance.now() + 8000; let active = true;
           const assertCurrent = () => {
-            live(); if (!active || performance.now() >= deadline || authority.wasClosed(target)) throw refused('control_changed');
+            live(); if (!active || performance.now() >= deadline || authority.wasClosed(target)) throw refused('state_changed');
           };
           return bounded(deadline, () => operations.recover(target, generation, { deadline, assertCurrent })).then(() => {
             assertCurrent(); const after = authority.expected(target, generation + 1), document = authority.document(target);
             if (after.controller.kind !== 'user' || after.handoff !== 'idle' || !after.inputReady || document.page === original ||
-                target.page.binding().blocked) throw refused('control_refused');
+                target.page.binding().blocked) throw refused('request_refused');
             authority.changed(); return { state: after };
           }).finally(() => { active = false; });
         }
-        default: throw refused('control_refused');
+        default: throw refused('request_refused');
       }
     },
   });
@@ -770,21 +770,21 @@ export function createOwnershipHost(boundary: NativeFailureBoundary, documents: 
               shellRaised = await registration.foregroundShell(deadline, signal, () => {
                 live();
                 if (signal.aborted || performance.now() >= deadline || context.canForegroundSubscription?.() !== true)
-                  throw refused('control_refused');
+                  throw refused('request_refused');
               });
               presented = true;
             } catch { /* The approved navigation can still present the window once ready. */ }
             preparedPresentations.set(context, { host, deadline: performance.now() + 60_000, empty, shellRaised });
           } else if (!subscriptionOpen && (!showEmpty || mayShowEarly())) {
             await registration.show(deadline, signal, showEmpty || url !== undefined, showEmpty ? () => {
-              if (!mayShowEarly()) throw refused('control_refused');
+              if (!mayShowEarly()) throw refused('request_refused');
             } : undefined);
             live(); assertShellRegistration(registration, host);
             presented = true;
             if (showEmpty) preparedPresentations.set(context, { host, deadline: performance.now() + 60_000, empty: tabs().all().length === 0 });
           }
           if (destination !== undefined) {
-            if (signal.aborted || performance.now() >= deadline) throw refused('control_refused');
+            if (signal.aborted || performance.now() >= deadline) throw refused('request_refused');
             const background = subscriptionOpen || opensInBackground();
             const previous = subscriptionOpen || isContinuation() ? tabs().all().find(target => {
               const opened = openedDestinations.get(target), page = target.page;
@@ -812,10 +812,10 @@ export function createOwnershipHost(boundary: NativeFailureBoundary, documents: 
                 if (signal.aborted || performance.now() >= deadline || context.canForegroundSubscription?.() !== true ||
                     ready.page !== page || page.window !== host || page.retirement() || contents.isDestroyed() ||
                     contents.getURL() !== address || !isSubscriptionLanding(address, destination) ||
-                    tabs().get(ready.id) !== ready) throw refused('control_refused');
+                    tabs().get(ready.id) !== ready) throw refused('request_refused');
                 const state = tabs().state(ready);
                 if (state.generation !== generation || state.controller.kind !== 'user' || state.handoff !== 'idle')
-                  throw refused('control_refused');
+                  throw refused('request_refused');
                 authority.assertDocument(ready, document);
               };
               await registration.foreground(ready, deadline, signal, guard,
@@ -843,11 +843,11 @@ export function createOwnershipHost(boundary: NativeFailureBoundary, documents: 
             if (record.targets.size) delivery.noteOutcome(context, request, { action: record.action, dispatchOutcome: 'outcome_unknown' });
             const target = await pending;
             if (record.cancelled || signal.aborted || performance.now() >= deadline || !record.targets.has(target)) throw new BrowserFailure({
-              code: 'control_refused', message: 'The open request no longer has authority.', retryable: true,
+              code: 'request_refused', message: 'The open request no longer has authority.', retryable: true,
               action: record.action, dispatchOutcome: 'outcome_unknown' });
             const stamp = authority.capture(target, recipient, 1, true), receipt = authority.completedOpen(target, recipient, request.id, record.action);
             const tab = projectAgentTabs(tabs(), recipient, id => authority.connected(id)).tabs.find(tab => tab.tab === target.id);
-            if (!tab || tab.controller !== 'agent') throw refused('control_changed');
+            if (!tab || tab.controller !== 'agent') throw refused('state_changed');
             value = { action: record.action, status: 'completed', tab }; proof = { kind: 'opened', stamp, receipt };
             delivery.noteOutcome(context, request, { action: record.action, dispatchOutcome: 'completed' });
           } else {
@@ -896,7 +896,7 @@ export function createOwnershipHost(boundary: NativeFailureBoundary, documents: 
             }
           }
         }
-        if (signal.aborted || performance.now() >= deadline) throw refused('control_refused');
+        if (signal.aborted || performance.now() >= deadline) throw refused('request_refused');
         delivery.stage(context, request, value, proof);
         const records = staged.get(context); if (!records) throw unavailable('browser');
         records.set(request.id, { proof, invalidated: false, ...(proof.kind === 'tabs' ? { listDigest: hash(responseBytes(request.id, true, value)) } : {}) });
@@ -946,17 +946,17 @@ export function createOwnershipHost(boundary: NativeFailureBoundary, documents: 
             authority.visible(proof.stamp.target, recipient);
             authority.expected(proof.stamp.target, proof.stamp.generation);
             authority.check(proof.stamp, proof.kind === 'action' || proof.kind === 'opened');
-            if (record.invalidated) throw refused('control_changed');
+            if (record.invalidated) throw refused('state_changed');
           } else if (proof.kind === 'release' && record.invalidated) {
             authority.visible(proof.receipt.target, recipient);
             authority.verifyTransition(proof.receipt, 'release', recipient, request.id, proof.receipt.target.id, proof.receipt.fromGeneration);
-            throw refused('control_changed');
+            throw refused('state_changed');
           } else if (proof.kind === 'tabs') {
             const current = projectAgentTabs(tabs(), recipient, id => authority.connected(id));
-            if (record.invalidated || hash(responseBytes(request.id, true, current)) !== record.listDigest) throw refused('control_changed');
+            if (record.invalidated || hash(responseBytes(request.id, true, current)) !== record.listDigest) throw refused('state_changed');
           }
         } catch (current) {
-          if (current instanceof BrowserFailure && ['tab_not_found', 'control_changed', 'stale_snapshot', 'control_refused'].includes(current.detail.code)) mapped = current;
+          if (current instanceof BrowserFailure && ['tab_not_found', 'state_changed', 'stale_snapshot', 'request_refused'].includes(current.detail.code)) mapped = current;
           else throw current;
         }
       }
@@ -1023,10 +1023,10 @@ export function createOwnershipHost(boundary: NativeFailureBoundary, documents: 
       const guard = () => {
         const result: unknown = assertCurrent(); if (result !== undefined) return authority.exhausted();
         live(); authority.assertRecovery(transition); authority.assertDocument(transition.target, receipt);
-        if (!receipt.ready || receipt.availability !== 'ready') throw refused('control_changed');
+        if (!receipt.ready || receipt.availability !== 'ready') throw refused('state_changed');
       };
       guard(); const target = transition.target, page = target.page;
-      if (page !== receipt.page || page === transition.original) throw refused('control_refused');
+      if (page !== receipt.page || page === transition.original) throw refused('request_refused');
       try {
         page.window.guardRetirementTransition(() => {
           const before = page.binding(), after = page.setNativeBlocked(false);

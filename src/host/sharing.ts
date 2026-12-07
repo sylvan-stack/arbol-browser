@@ -19,7 +19,7 @@ export function createSharing(authority: TabAuthority, transitions: SharingTake)
     },
     stopSharing(target: TabTarget, recipient: string, expected: number): Promise<SharingTransition> {
       const state = authority.expected(target, expected); authority.attachment(recipient);
-      if (!state.visibleTo.includes(recipient)) throw refused('control_refused');
+      if (!state.visibleTo.includes(recipient)) throw refused('request_refused');
       // Start the exact guarded Take before any callback can reenter. Removing
       // the grant and all recipient references/deliveries never waits for drain.
       const pending = state.controller.kind === 'agent' && state.controller.client === recipient

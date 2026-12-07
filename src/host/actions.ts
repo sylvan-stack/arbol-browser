@@ -72,12 +72,12 @@ const executionQueues = new WeakMap<ActionExecution, ActionQueue>();
 /** Retain the actual queue behind an authentic execution; host composition does
  * not expose or replace OwnershipHost's private queue to install inspection. */
 export function owningQueue(execution: ActionExecution): ActionQueue {
-  const queue = executionQueues.get(execution); if (!queue) throw refused('control_refused'); return queue;
+  const queue = executionQueues.get(execution); if (!queue) throw refused('request_refused'); return queue;
 }
 /** Private host adapter proof of an actual ActionQueue-issued command. */
 export function issuedNavigation(execution: ActionExecution, authority: TabAuthority): IssuedNavigation {
   const current = issuedExecutions.get(execution);
-  if (!current) throw refused('control_refused'); return current(authority);
+  if (!current) throw refused('request_refused'); return current(authority);
 }
 /** One profile-wide owner for real mutation queues and original issued work. */
 export class ActionQueue implements HandoffOperations {
@@ -94,14 +94,14 @@ export class ActionQueue implements HandoffOperations {
     readonly leaveAgentMode: HandoffOperations['leaveAgentMode']) {
     authority.onInvalidate(event => this.invalidate(event));
   }
-  private failure(task: Task, code: ErrorCode = 'control_changed'): BrowserFailure {
+  private failure(task: Task, code: ErrorCode = 'state_changed'): BrowserFailure {
     return new BrowserFailure({ code, message: 'The browser operation cannot complete under its original authority.', retryable: true,
       remedy: 'Inspect fresh browser state before deciding on another action.',
       ...(task.action ? { action: task.action, dispatchOutcome: task.settled ? 'completed' : task.dispatched ? 'outcome_unknown' : 'not_dispatched' } : {}) });
   }
   private check(task: Task): void {
     this.authority.check(task.stamp, task.mutation);
-    if (task.terminal || task.retired || task.controller.signal.aborted || performance.now() >= task.deadline) throw this.failure(task, 'control_refused');
+    if (task.terminal || task.retired || task.controller.signal.aborted || performance.now() >= task.deadline) throw this.failure(task, 'request_refused');
     if (task.mutation) this.authority.requireSnapshot(task.snapshot!, task.stamp);
   }
   private assertBackgroundInput(task: Task): void {
@@ -124,7 +124,7 @@ export class ActionQueue implements HandoffOperations {
     for (const [target, task] of this.captures) {
       if (task.stamp.document.page.retirement()?.phase !== 'retired') continue;
       this.captures.delete(target); task.captureHeld = false; task.retired = true;
-      this.cancelTask(task, 'control_changed');
+      this.cancelTask(task, 'state_changed');
     }
   }
   run<T>(stamp: AuthorityStamp, operation: string, options: { request: string; mutation: boolean; screenshot?: boolean; snapshot?: string;
@@ -132,14 +132,14 @@ export class ActionQueue implements HandoffOperations {
     this.authority.check(stamp, options.mutation);
     this.retiredCaptures();
     if ([...this.tasks].some(task => task.stamp.attachment === stamp.attachment && task.request === options.request))
-      throw refused('control_refused');
+      throw refused('request_refused');
     if (options.mutation) {
-      if (this.captures.has(stamp.target)) throw refused('control_refused');
-      if (!options.snapshot) throw refused('control_refused'); this.authority.requireSnapshot(options.snapshot, stamp);
-    } else if (this.reads >= 4 || (options.screenshot && (this.screenshots >= 1 || this.captures.size !== 0))) throw refused('control_refused');
-    if (options.signal.aborted || performance.now() >= options.deadline) throw refused('control_refused');
+      if (this.captures.has(stamp.target)) throw refused('request_refused');
+      if (!options.snapshot) throw refused('request_refused'); this.authority.requireSnapshot(options.snapshot, stamp);
+    } else if (this.reads >= 4 || (options.screenshot && (this.screenshots >= 1 || this.captures.size !== 0))) throw refused('request_refused');
+    if (options.signal.aborted || performance.now() >= options.deadline) throw refused('request_refused');
     let slot = this.slots.get(stamp.target);
-    if (options.mutation && slot?.active && slot.waiting.length >= 4) throw refused('control_refused');
+    if (options.mutation && slot?.active && slot.waiting.length >= 4) throw refused('request_refused');
     if (options.mutation && !slot) { slot = { waiting: [] }; this.slots.set(stamp.target, slot); }
     let resolve!: (result: ActionCompletion<T>) => void, reject!: (error: unknown) => void, safeResolve!: () => void;
     const result = new Promise<ActionCompletion<T>>((yes, no) => { resolve = yes; reject = no; });
@@ -152,7 +152,7 @@ export class ActionQueue implements HandoffOperations {
       cleanup: () => options.signal.removeEventListener('abort', abort),
       start: () => { void execute(); } };
     this.tasks.add(task);
-    const abort = () => this.cancelTask(task, 'control_refused');
+    const abort = () => this.cancelTask(task, 'request_refused');
     options.signal.addEventListener('abort', abort, { once: true });
     const execution: ActionExecution = Object.freeze({ action: task.action, stamp, signal: task.controller.signal, deadline: task.deadline,
       get command() { return task.command; }, get navigation() { return task.navigation; },
@@ -177,17 +177,17 @@ export class ActionQueue implements HandoffOperations {
       beginSequence: (sequence: Sequence) => { this.check(task); if (!task.mutation || task.sequences.has(sequence)) throw this.failure(task);
         task.sequences.add(sequence); },
       settle: (proof: OperationSettlement) => {
-        if (!task.mutation || task.terminal || !task.started || task.workDone || task.retired) throw this.failure(task, 'control_refused');
+        if (!task.mutation || task.terminal || !task.started || task.workDone || task.retired) throw this.failure(task, 'request_refused');
         task.terminal = true;
         if (!task.dispatched ||
             !task.navigation || task.issued.size !== 0 || proof.action !== task.action || proof.command !== task.command ||
             task.command < 1 || performance.now() >= task.deadline || proof.operation !== operation ||
             proof.original !== stamp.document || !proof.delivered || !proof.quiescent)
-          throw this.failure(task, 'control_refused');
+          throw this.failure(task, 'request_refused');
         // Terminal before providers can reenter; failed/late proof never sets
         // settled and can neither issue more input nor retry this attestation.
         const current = this.authority.settleContinuation(task.navigation, proof.original, proof.current);
-        if (performance.now() >= task.deadline || task.retired) throw this.failure(task, 'control_refused');
+        if (performance.now() >= task.deadline || task.retired) throw this.failure(task, 'request_refused');
         if (current) task.resultStamp = current;
         task.settled = true; task.sequences.clear();
         this.safe(task);
@@ -198,7 +198,7 @@ export class ActionQueue implements HandoffOperations {
     issuedExecutions.set(execution, authority => {
       if (authority !== this.authority || !task.navigation || !task.started || task.terminal || task.retired ||
           task.workDone || task.issued.size !== 1 || task.controller.signal.aborted || performance.now() >= task.deadline)
-        throw this.failure(task, 'control_refused');
+        throw this.failure(task, 'request_refused');
       const token = task.navigation, command = task.command;
       const assertCurrent = () => {
         if (task.retired || task.terminal || task.workDone || task.controller.signal.aborted ||
@@ -214,9 +214,9 @@ export class ActionQueue implements HandoffOperations {
         this.assertBackgroundInput(task);
         if (!task.mutation) { task.countedRead = true; ++this.reads; if (task.screenshot) ++this.screenshots; }
         const value = await work(execution);
-        if (task.mutation && (!task.settled || task.issued.size || task.sequences.size)) throw this.failure(task, 'control_refused');
+        if (task.mutation && (!task.settled || task.issued.size || task.sequences.size)) throw this.failure(task, 'request_refused');
         const finalStamp = task.resultStamp ?? stamp; this.authority.check(finalStamp, task.mutation);
-        if (task.controller.signal.aborted || task.retired || performance.now() >= task.deadline) throw this.failure(task, 'control_refused');
+        if (task.controller.signal.aborted || task.retired || performance.now() >= task.deadline) throw this.failure(task, 'request_refused');
         resolve({ value, stamp: finalStamp, ...(task.action ? { action: task.action } : {}) });
       } catch (error) {
         // Current authority/error precedence outranks a provider's earlier
@@ -273,7 +273,7 @@ export class ActionQueue implements HandoffOperations {
         this.captures.size !== 0 || this.slots.has(target) ||
         [...this.tasks].some(other => other !== task && other.stamp.target === target &&
           (other.mutation || other.issued.size > 0 || other.sequences.size > 0)) ||
-        [...this.preparations].some(other => other.target === target)) throw refused('control_refused');
+        [...this.preparations].some(other => other.target === target)) throw refused('request_refused');
     this.check(task); const original = task.stamp.document;
     task.captureHeld = true; this.captures.set(target, task);
     const assertOriginal = () => {
@@ -303,7 +303,7 @@ export class ActionQueue implements HandoffOperations {
       // Only the already-issued exact navigation keeps a result/settlement
       // continuation. Its raw dispatch remains fenced to the original stamp.
       if (event.continuation && task.navigation === event.continuation && task.started && task.dispatched && !task.terminal && !task.retired) continue;
-      this.cancelTask(task, 'control_changed');
+      this.cancelTask(task, 'state_changed');
     }
     for (const preparation of this.preparations) if (preparation.target === event.target &&
         (this.authority.wasClosed(event.target) || this.authority.state(event.target).generation !== preparation.generation))
@@ -314,7 +314,7 @@ export class ActionQueue implements HandoffOperations {
    * every continuation, including navigation it initiated itself. */
   prepare(target: TabTarget, generation: number, work: (signal: AbortSignal, assertCurrent: () => void) => Promise<void>): Promise<void> {
     this.authority.expected(target, generation);
-    if ([...this.preparations].some(value => value.target === target)) throw refused('control_refused');
+    if ([...this.preparations].some(value => value.target === target)) throw refused('request_refused');
     let resolve!: () => void, reject!: (error: unknown) => void;
     const completion = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
     const preparation: Preparation = { target, generation, controller: new AbortController(), completion, retired: false };
@@ -322,7 +322,7 @@ export class ActionQueue implements HandoffOperations {
     const assertCurrent = () => {
       this.authority.expected(target, generation);
       if (preparation.retired || preparation.controller.signal.aborted || !this.preparations.has(preparation) || target.page.retirement())
-        throw refused('control_changed');
+        throw refused('state_changed');
     };
     void (async () => { assertCurrent(); await work(preparation.controller.signal, assertCurrent); assertCurrent(); })()
       .then(resolve, reject).finally(() => { this.preparations.delete(preparation); }).catch(() => {});
@@ -341,12 +341,12 @@ export class ActionQueue implements HandoffOperations {
     const task = this.executions.get(execution);
     if (!task || !task.mutation || !task.started || task.workDone || task.retired || !task.terminal || !task.settled ||
         !task.dispatched || task.issued.size || task.sequences.size || task.controller.signal.aborted || performance.now() >= task.deadline)
-      throw task ? this.failure(task, 'control_refused') : refused('control_refused');
+      throw task ? this.failure(task, 'request_refused') : refused('request_refused');
     const stamp = task.resultStamp ?? task.stamp; this.authority.check(stamp, true); return stamp;
   }
   cancel(recipient: string, request: string): void {
     const task = [...this.tasks].find(task => task.stamp.attachment.id === recipient && task.request === request);
-    if (task) this.cancelTask(task, 'control_refused');
+    if (task) this.cancelTask(task, 'request_refused');
   }
   stop(target: TabTarget): void {
     const current = [...this.tasks].find(task => task.stamp.target === target && task.mutation && task.dispatched);
@@ -373,7 +373,7 @@ export class ActionQueue implements HandoffOperations {
       // A stale logical retirement callback cannot discharge actual capture
       // work on an original surface which has not physically retired.
       if (task.captureHeld) continue;
-      task.retired = true; this.cancelTask(task, 'control_changed');
+      task.retired = true; this.cancelTask(task, 'state_changed');
     }
     this.slots.delete(target); this.interrupted.delete(target);
     for (const preparation of [...this.preparations]) if (preparation.target === target) {

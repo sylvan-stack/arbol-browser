@@ -10,7 +10,7 @@ export function bindProfilePresentation(window: BaseWindow, state: string, platf
   const requests = join(state, 'window-presentation-request.lock');
   const visible = join(state, 'window-presentation-visible.lock');
   const appStartup = join(state, 'window-presentation-app.lock');
-  const busy = () => refused('control_refused', 'Finish the current Browser interaction before switching profiles.');
+  const busy = () => refused('request_refused', 'Finish the current Browser interaction before switching profiles.');
   let held: HeldLock | null = null;
   let watch: NodeJS.Timeout | undefined;
   let presenting = false;

@@ -89,7 +89,7 @@ function authenticated(event: IpcMainInvokeEvent): Registration {
   const { host, authority } = current;
   assertWindowHost(host); host.assertHealthy(); authority.assertReady();
   const contents = host.shell.webContents, frame = event.senderFrame;
-  if (!host.presentationStable()) throw refused('control_refused');
+  if (!host.presentationStable()) throw refused('request_refused');
   // file: origins serialize as null. Exact canonical URL and actual frame object are mandatory.
   if (contents.isDestroyed() || event.sender !== contents || !frame || frame !== contents.mainFrame || frame.parent !== null ||
       frame.url !== shellURL || contents.getURL() !== shellURL || host.origin !== shellURL ||
@@ -101,7 +101,7 @@ function installTransport() {
   // No request-supplied identity, role, sender or channel is accepted.
   ipcMain.handle('browser-shell:request', async (event, raw: unknown) => {
     const current = authenticated(event); // before inspecting privileged parameters
-    if (!current.host.isActiveProfile()) throw refused('control_refused');
+    if (!current.host.isActiveProfile()) throw refused('request_refused');
     if (!requestShape(raw)) throw invalidInput();
     let size: number;
     try { size = Buffer.byteLength(JSON.stringify(raw), 'utf8'); } catch { throw invalidInput(); }
@@ -130,7 +130,7 @@ function installTransport() {
     };
     try {
       const isFocused = () => current.host.isActiveProfile() && current.host.window.isFocused();
-      if ((request as { method?: unknown } | null)?.method !== 'list' && !isFocused()) throw refused('control_refused');
+      if ((request as { method?: unknown } | null)?.method !== 'list' && !isFocused()) throw refused('request_refused');
       const state = await current.profiles(request, check, isFocused);
       if (authenticated(event) !== current) throw unavailable('browser');
       return state;
@@ -238,10 +238,10 @@ export function registerShellIPC(host: WindowHost, tabs: TabRegistry, authority:
     nativePresentation.value.yieldForSwitch, (id, instance, tab) => {
       const members = nativePresentation.profiles;
       const source = members.get(host);
-      if (!host.isActiveProfile() || !host.window.isFocused() || !source?.canYield(true)) throw refused('control_refused');
+      if (!host.isActiveProfile() || !host.window.isFocused() || !source?.canYield(true)) throw refused('request_refused');
       for (const [target, profile] of members) {
         if (profile.id !== id) continue;
-        if (profile.instance !== instance) throw refused('control_refused');
+        if (profile.instance !== instance) throw refused('request_refused');
         if (!profile.ready()) return false;
         profile.assertRetained();
         if (tab !== undefined) profile.assertTab(tab);
@@ -267,7 +267,7 @@ export function registerShellIPC(host: WindowHost, tabs: TabRegistry, authority:
   const current: Registration = { host, authority, snapshot, ...(profiles ? { profiles } : {}),
     async dispatch(request): Promise<Result> {
       host.assertHealthy(); authority.assertReady();
-      if (ids.has(request.id) || ids.size >= 65536) throw refused('control_refused', 'Reopen the browser window to establish a fresh shell connection.');
+      if (ids.has(request.id) || ids.size >= 65536) throw refused('request_refused', 'Reopen the browser window to establish a fresh shell connection.');
       ids.add(request.id);
       try {
         let state: State | null = null, settledAction: Contract<'browser.SettledAction'> | undefined;
@@ -287,18 +287,18 @@ export function registerShellIPC(host: WindowHost, tabs: TabRegistry, authority:
           if (target.page.window !== host) throw refused('tab_not_found');
           const before = tabs.state(target);
           // Take coalescing belongs to the authority, which can identify its exact running transition.
-          if (before.generation !== request.params.controlGeneration && request.method !== 'take') throw refused('control_changed');
+          if (before.generation !== request.params.controlGeneration && request.method !== 'take') throw refused('state_changed');
           if (request.method === 'close_tab') await tabs.closeUser(host, target.id, before.generation);
           else {
-            if (tabs.selected(host) !== target) throw refused('control_refused');
+            if (tabs.selected(host) !== target) throw refused('request_refused');
             if (['share', 'return', 'user_navigate', 'back', 'forward', 'reload', 'recover'].includes(request.method) &&
-                (before.controller.kind !== 'user' || before.handoff !== 'idle')) throw refused('control_refused', 'Take control before using this action.');
+                (before.controller.kind !== 'user' || before.handoff !== 'idle')) throw refused('request_refused', 'Take control before using this action.');
             const recipient = 'client' in request.params ? request.params.client : undefined;
-            if (recipient && !authority.attachments().some(entry => entry.id === recipient)) throw refused('control_refused');
+            if (recipient && !authority.attachments().some(entry => entry.id === recipient)) throw refused('request_refused');
             if (request.method === 'user_navigate') userURL(request.params.url);
             const result = await authority.execute(request, target);
             state = result.state; settledAction = result.settledAction;
-            if (state.tab !== target.id || tabs.state(target).generation !== state.generation) throw refused('control_changed');
+            if (state.tab !== target.id || tabs.state(target).generation !== state.generation) throw refused('state_changed');
           }
         }
         const reply: Contract<'browser.ShellSuccess'> = { ui: 1, id: request.id, ok: true, state,

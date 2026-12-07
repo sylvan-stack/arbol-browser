@@ -8,7 +8,7 @@ import type { OriginalNode } from './references.js';
 
 /** Recognized by identity in the queue/delivery layers, never by provider text. */
 export class ClassifiedGeometryRefusal extends BrowserFailure {
-  constructor() { super({ code: 'control_refused', message: 'Safe classified content is unavailable.', retryable: true,
+  constructor() { super({ code: 'request_refused', message: 'Safe classified content is unavailable.', retryable: true,
     remedy: 'Use Take control to inspect this page privately.' }); }
 }
 export function classifiedRefusal(): ClassifiedGeometryRefusal { return new ClassifiedGeometryRefusal(); }

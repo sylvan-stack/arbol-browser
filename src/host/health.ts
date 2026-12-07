@@ -44,7 +44,7 @@ export class RendererHealth {
   private closed = false;
   constructor(readonly documents: HostDocuments, readonly readiness: PageReadiness, readonly owner: TabAuthority,
     readonly release: (fault: DocumentFault) => Promise<void>) {
-    if (owner.documents !== documents || readiness.documents !== documents) throw refused('control_refused');
+    if (owner.documents !== documents || readiness.documents !== documents) throw refused('request_refused');
     this.unsubscribe = documents.subscribe(event => this.event(event));
   }
   private increment(record: HealthRecord): void {
@@ -153,10 +153,10 @@ export class RendererHealth {
   }
   recovering(target: TabTarget): boolean { return Boolean(this.records.get(target)?.attempt); }
   beginRecovery(target: TabTarget, original: PageSurface, generation: number): RecoveryAttempt {
-    if (this.closed || this.owner.wasClosed(target)) throw refused('control_changed');
+    if (this.closed || this.owner.wasClosed(target)) throw refused('state_changed');
     const state = this.owner.expected(target, generation), record = this.record(target, original);
     if (record.attempt || state.controller.kind !== 'user' || state.handoff !== 'idle' || state.inputReady || target.page !== original)
-      throw refused('control_refused');
+      throw refused('request_refused');
     const attempt = Object.freeze({ target, original, generation });
     this.attempts.set(attempt, { record, active: true, stopping: false, affected: new Set() });
     record.attempt = attempt; record.phase = 'recovering'; this.cancelHeartbeat(record); this.increment(record); return attempt;

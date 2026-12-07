@@ -12,7 +12,7 @@ const descriptions: Record<AgentToolName, string> = {
   browser_press_key: 'Send an allowed balanced key sequence to its original target.',
   browser_scroll: 'Scroll the original referenced target and wait for settlement.',
   browser_drag: 'Drag between original references in the same document and frame.',
-  browser_screenshot: 'Screenshot capture is unavailable in the first release. A current authorized call returns control_refused.',
+  browser_screenshot: 'Screenshot capture is unavailable in the first release. A current authorized call returns request_refused.',
   browser_tab_close: 'Close a tab controlled by this attachment.',
   browser_release: 'Release control to the person and leave the tab open.',
 };
