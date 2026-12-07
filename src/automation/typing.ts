@@ -36,7 +36,7 @@ export async function typeTrusted(inspection: SnapshotInspection, execution: Act
     const insertion = await observation.insertText(input.text);
     await observation.settleText(strokes, insertion); target.guard();
     return { tab: execution.stamp.target.id, action: execution.action!, status: 'completed',
-      controlGeneration: execution.stamp.generation, navigation: execution.stamp.document.navigation,
+      navigation: execution.stamp.document.navigation,
       pageAvailability: target.frame.receipt.availability, inputReady: target.frame.receipt.ready };
   } finally { await observation.close(); }
 }

@@ -158,7 +158,7 @@
           "const": 1
         },
         "build": {
-          "$ref": "urn:arbol-browser:contract:1#/$defs/Build"
+          "$ref": "urn:arbol-browser:contract:2#/$defs/Build"
         },
         "imageSha256": {
           "$ref": "urn:arbol-browser:migration:1#/$defs/Digest"
@@ -451,7 +451,7 @@
       "type": "object",
       "properties": {
         "id": {
-          "$ref": "urn:arbol-browser:contract:1#/$defs/ProfileId"
+          "$ref": "urn:arbol-browser:contract:2#/$defs/ProfileId"
         },
         "instance": {
           "type": "string",
@@ -827,7 +827,7 @@
         "busy": {
           "type": "array",
           "items": {
-            "$ref": "urn:arbol-browser:contract:1#/$defs/ProfileId"
+            "$ref": "urn:arbol-browser:contract:2#/$defs/ProfileId"
           },
           "maxItems": 4096
         },

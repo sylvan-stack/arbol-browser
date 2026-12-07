@@ -75,7 +75,7 @@ export async function captureViewport(proof: CaptureProof, stamp: CaptureStamp, 
     if (output.length > 4 * 1024 * 1024 || final.width > 2048 || final.height > 2048 || final.width * final.height > 2097152) throw classifiedRefusal();
     proof.guard(); const authority = proof.execution.stamp;
     return { metadata: { tab: authority.target.id, snapshot, navigation: authority.document.navigation,
-      controlGeneration: authority.generation, mimeType: 'image/png', width: final.width, height: final.height, redacted: stamp.boxes.length > 0 },
+      mimeType: 'image/png', width: final.width, height: final.height, redacted: stamp.boxes.length > 0 },
       data: output.toString('base64') };
   } finally {
     pixels.data = ''; raw?.fill(0); bitmap?.fill(0); output?.fill(0); image = undefined; masked = undefined;
@@ -87,6 +87,6 @@ export async function captureViewport(proof: CaptureProof, stamp: CaptureStamp, 
 export async function inspectScreenshot(inspection: SnapshotInspection, execution: ActionExecution,
   snapshot: string): Promise<Contract<'browser.ScreenshotPayload'>> {
   const guard = inspection.guard(execution);
-  guard(); inspection.authority.requireSnapshot(snapshot, execution.stamp, false);
+  guard(); inspection.authority.requireSnapshot(snapshot, execution.stamp);
   throw classifiedRefusal();
 }

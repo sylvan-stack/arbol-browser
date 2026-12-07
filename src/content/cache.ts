@@ -36,14 +36,13 @@ export class InspectionCache {
     const ref = this.authority.opaque('ref');
     entry.nodes.set(ref, Object.freeze({ ...node, snapshot: identity, ref, stamp })); return ref;
   }
-  /** Insertion alone cannot authorize even a scoped read. Only the ownership
-   * host's final complete-response commitment activates its snapshot marker. */
-  get(identity: string, ref: string, stamp: AuthorityStamp, mutation = false): OriginalReference {
-    this.authority.requireSnapshot(identity, stamp, mutation); this.sweep();
+  /** Insertion alone cannot authorize even a scoped read. Only the tab host's
+   * final complete-response commitment activates its snapshot marker. */
+  get(identity: string, ref: string, stamp: AuthorityStamp): OriginalReference {
+    this.authority.requireSnapshot(identity, stamp); this.sweep();
     const entry = this.entries.get(identity), value = entry?.nodes.get(ref);
     if (!entry || !value || entry.stamp.target !== stamp.target || entry.stamp.attachment !== stamp.attachment ||
-        entry.stamp.document !== stamp.document || entry.stamp.generation !== stamp.generation ||
-        entry.stamp.epoch !== stamp.epoch || entry.stamp.recipientEpoch !== stamp.recipientEpoch) throw staleSnapshot();
+        entry.stamp.document !== stamp.document || entry.stamp.life !== stamp.life || entry.stamp.epoch !== stamp.epoch) throw staleSnapshot();
     return value;
   }
   retain(identity: string, refs: ReadonlySet<string>): void {

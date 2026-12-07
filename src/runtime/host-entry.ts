@@ -217,34 +217,29 @@ function installApplicationMenu(): () => void {
 }
 
 function usageFor(transports: typeof import('./transport.js'), platform: PlatformPort, instance: InstanceOwner,
-  guard: () => void, control: RendererControl, shell: TrustedShellIntegration,
-  currentLifecycle: () => HostLifecycle | undefined,
-  otherActiveHandoff: () => boolean): NonNullable<Parameters<typeof transports.listenProtectedTransport>[4]> {
+  guard: () => void, shell: TrustedShellIntegration,
+  currentLifecycle: () => HostLifecycle | undefined): NonNullable<Parameters<typeof transports.listenProtectedTransport>[4]> {
   return async (params, deadline, signal) => {
     const runtime = currentLifecycle();
     if (!runtime) return { status: 'dashboard_unavailable' };
     const current = instance.record;
     const { SeqoyaPageRefusal } = await import('../host/seqoya-page.js');
     const { captureSeqoyaUsage } = await import('../host/seqoya-usage.js');
-    const ownerBusy = () => otherActiveHandoff() || hasHandoff(control, shell);
+    const windowInUse = () => shell.host.window.isFocused() || !shell.host.window.isEnabled();
     const assertCurrent = () => { runtime.assertAdmission(); guard(); };
     try {
       assertCurrent();
       await transports.admitSeqoyaCapture(platform, current, params, deadline, 'claim', signal);
       assertCurrent();
       if (instance.record !== current) return { status: 'dashboard_unavailable' };
-      const reading = await captureSeqoyaUsage(shell.host, params.provider, deadline, signal, ownerBusy);
+      const reading = await captureSeqoyaUsage(shell.host, params.provider, deadline, signal, windowInUse);
       assertCurrent();
-      if (instance.record !== current || signal.aborted || shell.host.window.isFocused() || !shell.host.window.isEnabled() || ownerBusy())
-        return { status: 'deferred' };
+      if (instance.record !== current || signal.aborted || windowInUse()) return { status: 'deferred' };
       return { status: 'read', reading };
     } catch (error) {
       return { status: error instanceof SeqoyaPageRefusal ? error.code : 'dashboard_unavailable' };
     }
   };
-}
-function hasHandoff(control: RendererControl, shell: TrustedShellIntegration): boolean {
-  return shell.tabs.all().some(tab => control.ownership.lifecycle.state(tab).handoff !== 'idle');
 }
 
 interface AdditionalProfiles {
@@ -254,7 +249,6 @@ interface AdditionalProfiles {
   admit: NonNullable<Parameters<typeof import('./transport.js').listenProtectedTransport>[6]>;
   bindPrimary(scope: LogicalProfile): void;
   primaryActive(): boolean;
-  activeHandoff(): boolean;
   fence(): void;
   retire(deadline: number): Promise<void>;
 }
@@ -282,8 +276,6 @@ function additionalProfiles(custody: HostCustody, state: ActualHostAssembly, bou
   let closingProfiles = 0;
   let primary: LogicalProfile | undefined;
   let closing = false;
-  const activeHandoff = () => [...profiles.values()].some(({ scope }) =>
-    scope?.phase === 'active' && scope.shell.host.isActiveProfile() && hasHandoff(scope.control, scope.shell));
   const assertCurrent = (source: WindowHost, deadline: number) => {
     assertTime(deadline);
     if (closing || state.closed || source.window !== state.shell?.host.window || !state.runtime) throw unavailable('profile');
@@ -385,19 +377,16 @@ function additionalProfiles(custody: HostCustody, state: ActualHostAssembly, bou
       assertOpeningCurrent();
       const control = await bootstrap.prepareSharedRendererControl(boundary, prepared, deadline);
       assertOpeningCurrent();
-      shell = await bootstrap.integrateSharedProfileShell(port, prepared, source, control.ownership.lifecycle,
-        control.ownership.shell, { openInWindow, prepareInWindow, isOpening }, deadline);
+      shell = await bootstrap.integrateSharedProfileShell(port, prepared, source, control.tabHost.lifecycle,
+        control.tabHost.shell, { openInWindow, prepareInWindow, isOpening }, deadline);
       assertOpeningCurrent();
       control.bind(shell.tabs, shell.host, shell.registration);
       const { instance } = prepared;
-      transport = await transports.listenProtectedTransport(instance.location, instance.record, platform, control.ownership.dispatch,
+      transport = await transports.listenProtectedTransport(instance.location, instance.record, platform, control.tabHost.dispatch,
         usageFor(transports, platform, instance, () => { assertSharedProfileRuntime(prepared); },
-          control, shell, () => entry.runtime, () => {
-            const primary = state.shell, primaryControl = state.control;
-            return activeHandoff() || !!(primary && primaryControl && primary.host.isActiveProfile() && hasHandoff(primaryControl, primary));
-          }), prepared);
-      const runtime = entry.runtime = lifecycle.createSharedProfileLifecycle(prepared, transport, control.ownership.control, deadline);
-      control.ownership.bindRuntime(runtime);
+          shell, () => entry.runtime), prepared);
+      const runtime = entry.runtime = lifecycle.createSharedProfileLifecycle(prepared, transport, control.tabHost.control, deadline);
+      control.tabHost.bindRuntime(runtime);
       assertOpeningCurrent();
       await shell.registration.load();
       assertOpeningCurrent();
@@ -442,7 +431,7 @@ function additionalProfiles(custody: HostCustody, state: ActualHostAssembly, bou
     if (scope.phase === 'dormant') { authorize(consumeProfile); return { result: 'dormant' }; }
     if (scope.shell.host.hasForegroundWork()) throw unavailable('profile');
     const [{ selectWindowProfile }, { bounded }] = await Promise.all([
-      import('../host/windows.js'), import('../host/handoff.js'),
+      import('../host/windows.js'), import('../host/tab-host.js'),
     ]);
     guard();
     if (scope.retirement || scope.shell.host.hasForegroundWork() ||
@@ -461,7 +450,7 @@ function additionalProfiles(custody: HostCustody, state: ActualHostAssembly, bou
       void lifecycle.closeAdmittedResident(runtime, admitted, acknowledgement).catch(() => {});
       return { result: 'exiting', afterReply: finished };
     }
-    const retire = scope.control.ownership.control.retireProfileTabs;
+    const retire = scope.control.tabHost.control.retireProfileTabs;
     if (!retire) throw unavailable('profile');
     const admitted = authorize(consumeProfile);
     if (scope.shell.host.isActiveProfile()) selectWindowProfile(scope.shell.host, next.shell.host);
@@ -495,7 +484,6 @@ function additionalProfiles(custody: HostCustody, state: ActualHostAssembly, bou
       scope.shell.host.window.on('restore', schedulePreparation);
     },
     primaryActive: () => primary?.phase === 'active' && !closing,
-    activeHandoff,
     async admit(scope: Parameters<AdditionalProfiles['admit']>[0], deadline: number, signal: AbortSignal,
       authorizeClose?: AuthorizeResidentClose):
       ReturnType<AdditionalProfiles['admit']> {
@@ -581,26 +569,26 @@ async function assembleAfterReady(prepared: HostPreparation, sessions: ProfileSe
     if (group) state.additional = group;
     noteHostStartup(prepared.custody, 'host-shell-integrate-before');
     const shell = await bootstrap.integrateTrustedShell(port, prepared, request.selection, sessions,
-      control.ownership.lifecycle, control.ownership.shell, deadline, group);
+      control.tabHost.lifecycle, control.tabHost.shell, deadline, group);
     noteHostStartup(prepared.custody, 'host-shell-integrate-after');
     state.shell = shell; current();
     // Genuine physical shell is still hidden and empty. No load/show precedes
-    // real controller/window/registration binding in the accepted graph.
+    // real tab host/window/registration binding in the accepted graph.
     noteHostStartup(prepared.custody, 'host-control-bind-before');
     control.bind(shell.tabs, shell.host, shell.registration);
     noteHostStartup(prepared.custody, 'host-control-bind-after');
     noteHostStartup(prepared.custody, 'host-listeners-before');
     const transport = await transports.listenProtectedTransport(prepared.instance.location, prepared.instance.record, platform,
-      control.ownership.dispatch, usageFor(transports, platform, prepared.instance,
-        () => prepared.custody.assertRetained(), control, shell, () => state.runtime, () => group?.activeHandoff() === true),
+      control.tabHost.dispatch, usageFor(transports, platform, prepared.instance,
+        () => prepared.custody.assertRetained(), shell, () => state.runtime),
       undefined, group?.admit);
     noteHostStartup(prepared.custody, 'host-listeners-after');
     state.transport = transport; current();
     const shutdown = sessionModule.productionSessionShutdown(sessions, prepared.custody);
     const native = bootstrap.createNativeLifetime(boundary, prepared, request.selection, () => shutdown.quit());
     noteHostStartup(prepared.custody, 'host-lifecycle-bind-before');
-    const runtime = lifecycle.createHostLifecycle(prepared, sessions, transport, control.ownership.control, native, deadline, platform, group);
-    state.runtime = runtime; control.ownership.bindRuntime(runtime);
+    const runtime = lifecycle.createHostLifecycle(prepared, sessions, transport, control.tabHost.control, native, deadline, platform, group);
+    state.runtime = runtime; control.tabHost.bindRuntime(runtime);
     group?.bindPrimary({ instance: prepared.instance, runtime, control, shell, transport, phase: 'active', async flush() {
       sessionModule.assertProductionSessions(sessions, prepared.custody);
       runtime.assertAdmission();
@@ -695,9 +683,9 @@ export async function runHostEntry(): Promise<void> {
       closeAdmission() {
         state.closed = true;
         try { state.additional?.fence(); }
-        finally { state.control?.ownership.control.closeAdmission(); state.transport?.closeAdmission(); }
+        finally { state.control?.tabHost.control.closeAdmission(); state.transport?.closeAdmission(); }
       },
-      invalidate() { state.control?.ownership.authority.closeAdmission(); },
+      invalidate() { state.control?.tabHost.authority.closeAdmission(); },
       hidePages() { const window = state.shell?.host.window; if (window && !window.isDestroyed()) window.hide(); },
     });
     boundary = await owned.installNative(effects, deadline);

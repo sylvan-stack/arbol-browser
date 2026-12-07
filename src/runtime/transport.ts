@@ -30,7 +30,7 @@ export interface DispatchPort {
   execute(context: ConnectionContext, request: Request, deadline: number, signal: AbortSignal): Promise<unknown>;
   /** Synchronous final privacy/integrity check immediately before socket.write. */
   commit(context: ConnectionContext, request: Request): void;
-  /** Close grants/admission synchronously; drain/retire asynchronously elsewhere. */
+  /** End this attachment's admission synchronously; settle stopped work separately. */
   disconnect(context: ConnectionContext): void;
   /** Stops admission synchronously, then drains/retires actual dispatched work.
    * An acknowledgement of lookup never claims cancellation succeeded. */
@@ -227,7 +227,6 @@ function duration(request: Request): number {
   switch (request.params.name) {
     case 'browser_info': case 'browser_tabs_list': return 2000;
     case 'browser_tab_open': case 'browser_navigate': return 15000;
-    case 'browser_release': return 6000;
     default: return 5000;
   }
 }
@@ -246,7 +245,7 @@ class Scheduler {
       finally { --this.reads; if (screenshot) --this.screenshots; }
     }
     const args = request.params.arguments;
-    if (!('tab' in args) || ['browser_info', 'browser_tabs_list', 'browser_release'].includes(name)) return work();
+    if (!('tab' in args)) return work();
     const key = args.tab;
     let slot = this.tabs.get(key);
     if (!slot) {
@@ -402,8 +401,8 @@ async function listenServer(location: RuntimeLocation, record: RuntimeRecord, pl
       clearTimeout(helloTimer); clearInterval(heartbeat);
       try {
       if (protectedPort) {
-        // Revoke grants, queued and issued authority before any abort handler
-        // can reenter. Also rolls back a partially failed enrollment/Hello once.
+        // Detach and fence pending work before any abort handler can reenter.
+        // Also rolls back a partially failed enrollment/Hello once.
         if (context) { if (endpoint === 'agent') --agents; else --management;
           try { const returned: unknown = protectedPort.disconnect(context); if (returned !== undefined) fatal(); } catch { fatal(); } }
         connection.abort(); for (const controller of active.values()) controller.abort();
@@ -449,7 +448,7 @@ async function listenServer(location: RuntimeLocation, record: RuntimeRecord, pl
         if (!context) {
           if (!handshaking || !validator('wire.Hello')(value)) throw unavailable('browser');
           const p = value.params;
-          if (p.instance !== record.instance || p.nonce !== record.nonce || p.profile !== record.profile ||
+          if (p.contract !== record.contract || p.instance !== record.instance || p.nonce !== record.nonce || p.profile !== record.profile ||
               p.profileInstance !== record.profileInstance || (p.expectedBuild !== undefined && p.expectedBuild !== record.build))
             throw unavailable('browser');
           if (!admission || !ordinaryPeer() || (endpoint === 'agent' ? agents >= 32 : management >= 32)) throw capacityFailure();
@@ -496,7 +495,7 @@ async function listenServer(location: RuntimeLocation, record: RuntimeRecord, pl
           }
           const reply: Contract<'wire.HelloResult'> = { wire: 1, id: value.id, ok: true,
             result: { instance: record.instance, nonce: record.nonce, profile: record.profile,
-              profileInstance: record.profileInstance, build: record.build, contract: 1, ...(attachment ? { attachment } : {}) } };
+              profileInstance: record.profileInstance, build: record.build, contract: p.contract, ...(attachment ? { attachment } : {}) } };
           if (!validator('wire.HelloResult')(reply)) throw unavailable('browser');
           control(reply, 'hello'); clearTimeout(helloTimer);
           heartbeat = setInterval(() => {
@@ -853,7 +852,7 @@ export async function connectRuntime(location: RuntimeLocation, record: RuntimeR
   selection: BuildSelection, platform: PlatformPort, deadline: number, label = 'Browser client',
   signal?: AbortSignal): Promise<RuntimeClient> {
   if (signal?.aborted) throw unavailable('browser');
-  if (record.phase !== 'ready' || (selection.explicit && selection.build !== record.build) || !originalAlive(record, platform))
+  if (record.contract !== 2 || record.phase !== 'ready' || (selection.explicit && selection.build !== record.build) || !originalAlive(record, platform))
     throw profileUnavailable();
   const path = endpoint === 'agent' ? location.agent : location.management;
   await assertSocket(location, path);
@@ -887,7 +886,7 @@ export async function connectRuntime(location: RuntimeLocation, record: RuntimeR
       verify();
       write(socket, { wire: 1, id: helloId, method: 'hello', params: { profile: record.profile,
         profileInstance: record.profileInstance, instance: record.instance, nonce: record.nonce,
-        contract: 1, label: sanitizedLabel(label), ...expectedBuild(selection) } });
+        contract: 2, label: sanitizedLabel(label), ...expectedBuild(selection) } });
     } catch { stop(); }
   });
   frames(socket, 8 * 1024 * 1024, value => {
@@ -928,7 +927,7 @@ export async function connectRuntime(location: RuntimeLocation, record: RuntimeR
       if (!hello) {
         if (!validator('wire.HelloResult')(value) || value.id !== helloId) throw unavailable('browser');
         const result = value.result;
-        if (result.instance !== record.instance || result.nonce !== record.nonce || result.profile !== record.profile ||
+        if (result.contract !== record.contract || result.instance !== record.instance || result.nonce !== record.nonce || result.profile !== record.profile ||
             result.profileInstance !== record.profileInstance || result.build !== record.build ||
             (endpoint === 'agent' ? !result.attachment : Boolean(result.attachment))) throw unavailable('browser');
         hello = Object.freeze(result); clearTimeout(timer);

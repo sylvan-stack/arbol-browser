@@ -15,7 +15,7 @@ import { assertProfile, readJson, type ProfileSnapshot } from '../profiles/recor
 import { directory, identity, privateFile, sameIdentity, statOrAbsent } from '../profiles/paths.js';
 import { ownerLock, withOwnerLockForCustody, type OwnerLease } from '../profiles/locking.js';
 import { acquireBuildLease, withBuildLockForCustody, type BuildLease } from './build-lease.js';
-import { assertHostCloseContinuity, assertHostStartupContinuity, assertHostStartupSnapshot, assertVerifiedHostMetadata, physicalJson, verifyPackagedHost, verifyPackagedOpenHost, type VerifiedHost } from './authorities.js';
+import { assertHostCloseContinuity, assertHostStartupContinuity, assertHostStartupSnapshot, assertVerifiedHostMetadata, physicalJson, verifyPackagedHost, verifyPredecessorPackage, assertPredecessorMetadata, assertExitPackage, verifyPackagedOpenHost, type VerifiedHost } from './authorities.js';
 import { assertPlatform, assertExitInspectionReceipt, assertSharedFamilyExitReceipt, type PlatformPort, type ExitInspectionReceipt,
   type PriorMarkerExpectation, type SharedFamilyExitReceipt, type SharedMutationBaseline } from './platform.js';
 import { withLaunchAttempt, type LaunchAttempt } from './process.js';
@@ -255,7 +255,7 @@ export function createProductionExitAuthority(platform: PlatformPort, selection:
         host.identity.productDigest === attempt.productDigest;
       let host = reuseProfileProof ? listingBuilds?.get(oldSelection.directory) : undefined;
       const verifyListingBuild = async (verified: VerifiedHost) => {
-        assertVerifiedHostMetadata(verified, deadline);
+        assertPredecessorMetadata(verified, deadline);
         if (!matchesAttempt(verified) || verified.identity.layout.build !== oldSelection.build ||
             verified.identity.layout.buildRoot !== oldSelection.directory || verified.identity.layout.bundle !== layout.bundle ||
             verified.identity.layout.payload !== layout.payload || verified.identity.layout.guard !== oldSelection.guard)
@@ -265,7 +265,7 @@ export function createProductionExitAuthority(platform: PlatformPort, selection:
           if (actual.device !== expected.device || actual.inode !== expected.inode || actual.uid !== expected.uid)
             throw unavailable('profile');
         });
-        await assertHostStartupContinuity(verified, deadline, deadline);
+        await assertExitPackage(verified, deadline, false);
       };
       if (host) await verifyListingBuild(host);
       const startProofMayApply = process.type === 'browser' ? actualMode === 'prior' : actualMode === 'reserve';
@@ -295,14 +295,15 @@ export function createProductionExitAuthority(platform: PlatformPort, selection:
         if (attempt.phase === 'closed') await mountRetainedImage(layout, build, platform, deadline);
         const startup = layout.scope === 'installed' &&
           (actualMode === 'reserve' || actualMode === 'prior' || (listingBuilds !== undefined && reuseProfileProof));
-        host = startup
+        host = layout.scope === 'installed' && layout.build === '5e'
+          ? await verifyPredecessorPackage(oldSelection, layout.payload, deadline, startup) : startup
           ? await verifyPackagedOpenHost(oldSelection, layout.payload, deadline)
           : await verifyPackagedHost(oldSelection, layout.payload, deadline);
         if (!matchesAttempt(host)) throw unavailable('profile');
         if (listingBuilds && reuseProfileProof && layout.scope === 'installed') {
           await verifyListingBuild(host);
           if (listingBuilds.size < 16) listingBuilds.set(oldSelection.directory, host);
-        } else if (startup) await assertHostStartupSnapshot(host, deadline);
+        } else if (startup) await assertExitPackage(host, deadline, true);
         else await host.assertTrusted(deadline);
       }
       await build.assert();

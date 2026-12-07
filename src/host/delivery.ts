@@ -1,24 +1,25 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { Contract, ContractTypes } from '../contracts/generated.js';
-import { BrowserFailure, ForegroundWorkRequired, unavailable, type BrowserError } from '../contracts/errors.js';
+import { BrowserFailure, PageInputRefusal, WindowInUse, windowInUse, unavailable, type BrowserError } from '../contracts/errors.js';
 import { validator, bundles } from '../contracts/schema.js';
 import { assertManagementCloseOpportunity, type ManagementCloseOpportunity, type ConnectionContext, type Request } from '../runtime/transport.js';
 import { TabAuthority, type AuthorityStamp, type CompletedTransition, type Invalidation } from './authority.js';
-import { assertTabRegistry, type TabRegistry } from './tabs.js';
-import { projectAgentTabs } from './projections.js';
-import { ClassifiedForegroundRefusal, ClassifiedReadRefusal } from './actions.js';
+import { assertTabRegistry, refused, type TabRegistry } from './tabs.js';
+import { projectAgentTab, projectAgentTabs } from './projections.js';
+import { ClassifiedInputRefusal, ClassifiedReadRefusal } from './actions.js';
+import { classifiedRefusal } from '../content/sensitive.js';
 
 export type DeliveryProof =
   | { readonly kind: 'snapshot' | 'screenshot'; readonly stamp: AuthorityStamp; readonly identity: string }
   | { readonly kind: 'action'; readonly stamp: AuthorityStamp; readonly action: string }
   | { readonly kind: 'opened'; readonly stamp: AuthorityStamp; readonly receipt: CompletedTransition }
-  | { readonly kind: 'tabs'; readonly recipient: string }
+  | { readonly kind: 'tabs' }
   | { readonly kind: 'info' }
   | { readonly kind: 'management'; readonly method: 'open' | 'close' }
-  | { readonly kind: 'release' | 'close'; readonly receipt: CompletedTransition };
+  | { readonly kind: 'close'; readonly receipt: CompletedTransition };
 interface Pending { bytes: Buffer; proof: DeliveryProof; body: unknown }
 interface KnownOutcome { action?: string; dispatchOutcome?: Contract<'browser.Outcome'> }
-interface ClassifiedFailureProof { stamp: AuthorityStamp; mutation: boolean }
+interface ClassifiedFailureProof { stamp: AuthorityStamp; snapshot?: string }
 /** Complete framing occurs before any final guard. The transport must write
  * these exact bytes without serialization or callbacks after commit(). */
 export function responseBytes(id: string, success: boolean, value: unknown): Buffer {
@@ -61,7 +62,7 @@ export class DeliveryAuthority {
       if (this.pending.get(context) !== reservation) throw unavailable('browser'); this.assertContext(context);
     } catch (error) {
       // Local buffers only. Transport's single attempted-enrollment rollback
-      // owns connection/grant revocation even if connect partially completed.
+      // owns detachment even if connect partially completed.
       this.disconnect(context); throw error;
     }
   }
@@ -113,56 +114,59 @@ export class DeliveryAuthority {
     }
     if (context.endpoint !== 'agent' || !context.attachment || request.method !== 'tool') throw unavailable('browser');
     const recipient = context.attachment.id, args = request.params.arguments;
-    const checkStamp = (stamp: AuthorityStamp, mutation = false) => {
-      if (context.attachment !== stamp.attachment || !('tab' in args) || args.tab !== stamp.target.id ||
-          !('controlGeneration' in args) || args.controlGeneration !== stamp.generation) throw unavailable('browser');
-      this.authority.check(stamp, mutation);
+    const checkStamp = (stamp: AuthorityStamp) => {
+      if (context.attachment !== stamp.attachment || !('tab' in args) || args.tab !== stamp.target.id) throw unavailable('browser');
+      this.authority.check(stamp);
     };
     switch (proof.kind) {
       case 'snapshot': case 'screenshot': {
         if (request.params.name !== (proof.kind === 'snapshot' ? 'browser_snapshot' : 'browser_screenshot')) throw unavailable('browser');
         checkStamp(proof.stamp);
         const data = proof.kind === 'screenshot' ? body.metadata as Record<string, unknown> : body;
-        if (data.tab !== proof.stamp.target.id || data.controlGeneration !== proof.stamp.generation ||
-            data.navigation !== proof.stamp.document.navigation || data.snapshot !== proof.identity) throw unavailable('browser');
+        if (data.tab !== proof.stamp.target.id || data.navigation !== proof.stamp.document.navigation ||
+            data.snapshot !== proof.identity) throw unavailable('browser');
+        if (proof.kind === 'screenshot') {
+          if (!('snapshot' in args) || args.snapshot !== proof.identity) throw unavailable('browser');
+          this.authority.requireSnapshot(proof.identity, proof.stamp);
+        }
         break;
       }
       case 'action':
         if (!['browser_navigate', 'browser_click', 'browser_type', 'browser_press_key', 'browser_scroll', 'browser_drag'].includes(request.params.name))
           throw unavailable('browser');
-        checkStamp(proof.stamp, true);
-        if (body.tab !== proof.stamp.target.id || body.controlGeneration !== proof.stamp.generation || body.action !== proof.action ||
+        checkStamp(proof.stamp);
+        if (body.tab !== proof.stamp.target.id || body.action !== proof.action ||
             !this.authority.knowsAction(proof.action) || body.status !== 'completed' ||
             (body.navigation !== undefined && body.navigation !== proof.stamp.document.navigation)) throw unavailable('browser');
         break;
       case 'opened': {
         if (request.params.name !== 'browser_tab_open' || context.attachment !== proof.stamp.attachment ||
-            proof.stamp.target !== proof.receipt.target || proof.stamp.generation !== proof.receipt.generation) throw unavailable('browser');
-        this.authority.verifyTransition(proof.receipt, 'open', recipient, request.id); this.authority.check(proof.stamp, true);
-        const tab = body.tab as Record<string, unknown>;
-        if (body.action !== proof.receipt.action || tab.tab !== proof.stamp.target.id || tab.controlGeneration !== proof.stamp.generation ||
-            tab.ownsControl !== true || tab.inputReady !== true || tab.pageAvailability !== 'ready' ||
-            (tab.navigation !== undefined && tab.navigation !== proof.stamp.document.navigation))
-          throw unavailable('browser');
+            proof.stamp.target !== proof.receipt.target || proof.stamp.life !== proof.receipt.life) throw unavailable('browser');
+        this.authority.verifyTransition(proof.receipt, 'open', recipient, request.id); this.authority.check(proof.stamp);
+        const tab = body.tab as Contract<'browser.Tab'>;
+        if (body.action !== proof.receipt.action || tab.tab !== proof.stamp.target.id || !tab.inputReady ||
+            tab.pageAvailability !== 'ready' || tab.navigation !== proof.stamp.document.navigation) throw unavailable('browser');
+        // Title and address can change without a new document. Never release obsolete page metadata.
+        const fresh = projectAgentTab(this.registry(), proof.stamp.target);
+        if (tab.url !== fresh.url || tab.title !== fresh.title) throw refused('state_changed');
+        this.authority.check(proof.stamp);
         break;
       }
       case 'tabs':
-        if (request.params.name !== 'browser_tabs_list' || recipient !== proof.recipient)
-          throw unavailable('browser'); break;
-      case 'release': case 'close': {
-        if (request.params.name !== (proof.kind === 'release' ? 'browser_release' : 'browser_tab_close') ||
-            !('tab' in args) || !('controlGeneration' in args)) throw unavailable('browser');
-        this.authority.verifyTransition(proof.receipt, proof.kind, recipient, request.id, args.tab, args.controlGeneration);
-        if (body.action !== proof.receipt.action || body.status !== 'completed') throw unavailable('browser');
-        if (proof.kind === 'close') { if (body.tab !== proof.receipt.target.id || body.closed !== true) throw unavailable('browser'); }
-        else {
-          const tab = body.tab as Record<string, unknown>;
-          if (tab.tab !== proof.receipt.target.id || tab.controlGeneration !== proof.receipt.generation || tab.controller !== 'user')
-            throw unavailable('browser');
-        }
+        if (request.params.name !== 'browser_tabs_list') throw unavailable('browser'); break;
+      case 'close': {
+        if (request.params.name !== 'browser_tab_close' || !('tab' in args)) throw unavailable('browser');
+        this.authority.verifyTransition(proof.receipt, 'close', recipient, request.id, args.tab);
+        if (body.action !== proof.receipt.action || body.status !== 'completed' ||
+            body.tab !== proof.receipt.target.id || body.closed !== true) throw unavailable('browser');
         break;
       }
-      case 'info': if (request.params.name !== 'browser_info') throw unavailable('browser'); break;
+      case 'info': {
+        const client = body.client as Contract<'browser.ClientIdentity'>;
+        if (request.params.name !== 'browser_info' || client.id !== recipient || client.label !== context.attachment.label)
+          throw unavailable('browser');
+        break;
+      }
       default: throw unavailable('browser');
     }
     this.assertContext(context);
@@ -184,12 +188,13 @@ export class DeliveryAuthority {
     this.verify(context, request, record.proof, record.body);
     if (record.proof.kind === 'tabs') {
       const registry = this.registry(); assertTabRegistry(registry);
-      const fresh = responseBytes(request.id, true, projectAgentTabs(registry, record.proof.recipient, id => this.authority.connected(id)));
-      if (!timingSafeEqual(digest(fresh), digest(bytes))) throw unavailable('browser');
+      const fresh = responseBytes(request.id, true, projectAgentTabs(registry));
+      if (!timingSafeEqual(digest(fresh), digest(bytes))) throw refused('state_changed');
     }
+    this.assertContext(context);
+    if (entries.get(request.id) !== record || this.malformed.get(context)?.has(request.id)) throw unavailable('browser');
     if (record.proof.kind === 'snapshot') this.authority.commitSnapshot(record.proof.identity, record.proof.stamp);
     this.assertContext(context);
-    if (this.malformed.get(context)?.has(request.id)) throw unavailable('browser');
     record.bytes.fill(0); entries.delete(request.id); this.outcomes.get(context)!.delete(request.id);
   }
   /** Never forward provider strings or stale content in the fallback envelope.
@@ -198,30 +203,31 @@ export class DeliveryAuthority {
     this.assertContext(context);
     if (this.malformed.get(context)?.has(request.id)) throw unavailable('browser');
     const known = this.outcomes.get(context)!.get(request.id);
-    let current = error, classified: ClassifiedFailureProof | undefined;
+    let current = error, classified: ClassifiedFailureProof | undefined, fixed: BrowserError | undefined;
     this.classifiedFailures.get(context)!.delete(request.id);
-    if (error instanceof ClassifiedReadRefusal) {
+    if (error instanceof ClassifiedReadRefusal || error instanceof ClassifiedInputRefusal) {
       try {
-        if (context.attachment !== error.stamp.attachment || request.method !== 'tool' ||
-            !['browser_snapshot', 'browser_screenshot'].includes(request.params.name)) throw unavailable('browser');
-        this.authority.check(error.stamp); classified = { stamp: error.stamp, mutation: false };
+        if (context.endpoint !== 'agent' || context.attachment !== error.stamp.attachment || request.method !== 'tool')
+          throw unavailable('browser');
+        const { name, arguments: args } = request.params;
+        if (!('tab' in args) || args.tab !== error.stamp.target.id) throw unavailable('browser');
+        if (error instanceof ClassifiedReadRefusal) {
+          if (known || (name !== 'browser_snapshot' && name !== 'browser_screenshot')) throw unavailable('browser');
+        } else if (!['browser_click', 'browser_type', 'browser_press_key', 'browser_scroll', 'browser_drag'].includes(name) ||
+            known?.dispatchOutcome !== 'not_dispatched' || !known.action || known.action !== error.detail.action) throw unavailable('browser');
+        const snapshot = 'snapshot' in args ? args.snapshot : 'root' in args ? args.root?.snapshot : undefined;
+        this.authority.check(error.stamp);
+        if (snapshot !== undefined) this.authority.requireSnapshot(snapshot, error.stamp);
+        classified = { stamp: error.stamp, ...(snapshot !== undefined ? { snapshot } : {}) };
+        // Reconstruct the public words from a closed classification, never a provider's detail.
+        fixed = error instanceof ClassifiedReadRefusal ? classifiedRefusal().detail : new PageInputRefusal(error.reason).detail;
       } catch (changed) { current = changed; }
-    } else if (error instanceof ClassifiedForegroundRefusal) {
-      try {
-        if (context.attachment !== error.stamp.attachment || request.method !== 'tool' ||
-            !('tab' in request.params.arguments) || request.params.arguments.tab !== error.stamp.target.id ||
-            !('controlGeneration' in request.params.arguments) || request.params.arguments.controlGeneration !== error.stamp.generation ||
-            known?.dispatchOutcome !== 'not_dispatched' || known.action !== error.detail.action) throw unavailable('browser');
-        this.authority.check(error.stamp, true); classified = { stamp: error.stamp, mutation: true };
-      } catch (changed) { current = changed; }
+    } else if (error instanceof WindowInUse && context.endpoint === 'management' && request.method !== 'tool' && !known) {
+      fixed = windowInUse().detail;
     }
-    const publicError = current instanceof BrowserFailure ? current.detail : undefined;
-    const manual = current instanceof ForegroundWorkRequired &&
-      (current.scope === 'window' ? !known : classified?.mutation === true) ? current.detail : undefined;
-    const value: BrowserError = { code: publicError?.code ?? 'internal',
-      message: manual?.message ?? 'The browser request could not complete.', retryable: !manual,
-      remedy: manual?.remedy ?? (classified?.mutation === false
-        ? 'Use Take control to inspect this page privately.' : 'Inspect fresh browser state before deciding on another action.'),
+    const code = current instanceof BrowserFailure ? current.detail.code : 'internal';
+    const value: BrowserError = { ...(fixed ?? { code, message: 'The browser request could not complete.',
+      retryable: code !== 'tab_kept_open', remedy: 'Inspect fresh browser state before deciding on another action.' }),
       ...(known?.action ? { action: known.action, dispatchOutcome: known.dispatchOutcome! } : {}) };
     if (!validator('browser.BrowserError')(value)) throw unavailable('browser');
     const old = this.pending.get(context)!.get(request.id); old?.bytes.fill(0); this.pending.get(context)!.delete(request.id);
@@ -235,8 +241,11 @@ export class DeliveryAuthority {
     this.assertContext(context); const failures = this.failures.get(context)!, expected = failures.get(request.id);
     if (!expected || !timingSafeEqual(digest(bytes), digest(expected))) throw unavailable('browser');
     const classified = this.classifiedFailures.get(context)!.get(request.id);
-    if (classified) this.authority.check(classified.stamp, classified.mutation);
-    // No previous content/grant proof is reused to authorize this new redacted frame.
+    if (classified) {
+      this.authority.check(classified.stamp);
+      if (classified.snapshot !== undefined) this.authority.requireSnapshot(classified.snapshot, classified.stamp);
+    }
+    // No previous success proof is reused to authorize this new redacted frame.
     this.assertContext(context); expected.fill(0); failures.delete(request.id); this.outcomes.get(context)!.delete(request.id);
     this.classifiedFailures.get(context)!.delete(request.id);
   }
@@ -252,8 +261,7 @@ export class DeliveryAuthority {
       const proof = record.proof;
       if ((event.recipient === undefined || context.attachment?.id === event.recipient) &&
           (proof.kind === 'tabs' || ('stamp' in proof && proof.stamp.target === event.target) ||
-          (proof.kind === 'release' && proof.receipt.target === event.target) ||
-          (proof.kind === 'close' && event.recipient === undefined && proof.receipt.target === event.target))) {
+          (proof.kind === 'close' && proof.receipt.target === event.target))) {
         record.bytes.fill(0); entries.delete(id);
       }
     }

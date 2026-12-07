@@ -11,7 +11,7 @@
           "const": 1
         },
         "id": {
-          "$ref": "urn:arbol-browser:contract:1#/$defs/RequestId"
+          "$ref": "urn:arbol-browser:contract:2#/$defs/RequestId"
         },
         "method": {
           "const": "hello"
@@ -20,7 +20,7 @@
           "type": "object",
           "properties": {
             "profile": {
-              "$ref": "urn:arbol-browser:contract:1#/$defs/ProfileId"
+              "$ref": "urn:arbol-browser:contract:2#/$defs/ProfileId"
             },
             "profileInstance": {
               "type": "string",
@@ -28,7 +28,7 @@
               "pattern": "^prf_[A-Za-z0-9_-]{22}$"
             },
             "instance": {
-              "$ref": "urn:arbol-browser:contract:1#/$defs/InstanceId"
+              "$ref": "urn:arbol-browser:contract:2#/$defs/InstanceId"
             },
             "nonce": {
               "type": "string",
@@ -36,13 +36,13 @@
               "pattern": "^[A-Za-z0-9_-]{43}$"
             },
             "contract": {
-              "const": 1
+              "const": 2
             },
             "label": {
-              "$ref": "urn:arbol-browser:contract:1#/$defs/ClientLabel"
+              "$ref": "urn:arbol-browser:contract:2#/$defs/ClientLabel"
             },
             "expectedBuild": {
-              "$ref": "urn:arbol-browser:contract:1#/$defs/Build"
+              "$ref": "urn:arbol-browser:contract:2#/$defs/Build"
             }
           },
           "required": [
@@ -71,7 +71,7 @@
           "const": 1
         },
         "id": {
-          "$ref": "urn:arbol-browser:contract:1#/$defs/RequestId"
+          "$ref": "urn:arbol-browser:contract:2#/$defs/RequestId"
         },
         "ok": {
           "const": true
@@ -80,10 +80,10 @@
           "type": "object",
           "properties": {
             "instance": {
-              "$ref": "urn:arbol-browser:contract:1#/$defs/InstanceId"
+              "$ref": "urn:arbol-browser:contract:2#/$defs/InstanceId"
             },
             "profile": {
-              "$ref": "urn:arbol-browser:contract:1#/$defs/ProfileId"
+              "$ref": "urn:arbol-browser:contract:2#/$defs/ProfileId"
             },
             "profileInstance": {
               "type": "string",
@@ -91,13 +91,13 @@
               "pattern": "^prf_[A-Za-z0-9_-]{22}$"
             },
             "build": {
-              "$ref": "urn:arbol-browser:contract:1#/$defs/Build"
+              "$ref": "urn:arbol-browser:contract:2#/$defs/Build"
             },
             "contract": {
-              "const": 1
+              "const": 2
             },
             "attachment": {
-              "$ref": "urn:arbol-browser:contract:1#/$defs/ClientIdentity"
+              "$ref": "urn:arbol-browser:contract:2#/$defs/ClientIdentity"
             },
             "nonce": {
               "type": "string",
@@ -131,7 +131,7 @@
           "const": 1
         },
         "id": {
-          "$ref": "urn:arbol-browser:contract:1#/$defs/RequestId"
+          "$ref": "urn:arbol-browser:contract:2#/$defs/RequestId"
         },
         "method": {
           "const": "tool"
@@ -145,7 +145,7 @@
                   "const": "browser_info"
                 },
                 "arguments": {
-                  "$ref": "urn:arbol-browser:contract:1#/$defs/Empty"
+                  "$ref": "urn:arbol-browser:contract:2#/$defs/Empty"
                 }
               },
               "required": [
@@ -161,7 +161,7 @@
                   "const": "browser_tabs_list"
                 },
                 "arguments": {
-                  "$ref": "urn:arbol-browser:contract:1#/$defs/Empty"
+                  "$ref": "urn:arbol-browser:contract:2#/$defs/Empty"
                 }
               },
               "required": [
@@ -177,7 +177,7 @@
                   "const": "browser_tab_open"
                 },
                 "arguments": {
-                  "$ref": "urn:arbol-browser:contract:1#/$defs/OpenTabInput"
+                  "$ref": "urn:arbol-browser:contract:2#/$defs/OpenTabInput"
                 }
               },
               "required": [
@@ -193,7 +193,7 @@
                   "const": "browser_navigate"
                 },
                 "arguments": {
-                  "$ref": "urn:arbol-browser:contract:1#/$defs/NavigateInput"
+                  "$ref": "urn:arbol-browser:contract:2#/$defs/NavigateInput"
                 }
               },
               "required": [
@@ -209,7 +209,7 @@
                   "const": "browser_snapshot"
                 },
                 "arguments": {
-                  "$ref": "urn:arbol-browser:contract:1#/$defs/SnapshotInput"
+                  "$ref": "urn:arbol-browser:contract:2#/$defs/SnapshotInput"
                 }
               },
               "required": [
@@ -225,7 +225,7 @@
                   "const": "browser_click"
                 },
                 "arguments": {
-                  "$ref": "urn:arbol-browser:contract:1#/$defs/ClickInput"
+                  "$ref": "urn:arbol-browser:contract:2#/$defs/ClickInput"
                 }
               },
               "required": [
@@ -241,7 +241,7 @@
                   "const": "browser_type"
                 },
                 "arguments": {
-                  "$ref": "urn:arbol-browser:contract:1#/$defs/TypeInput"
+                  "$ref": "urn:arbol-browser:contract:2#/$defs/TypeInput"
                 }
               },
               "required": [
@@ -257,7 +257,7 @@
                   "const": "browser_press_key"
                 },
                 "arguments": {
-                  "$ref": "urn:arbol-browser:contract:1#/$defs/PressKeyInput"
+                  "$ref": "urn:arbol-browser:contract:2#/$defs/PressKeyInput"
                 }
               },
               "required": [
@@ -273,7 +273,7 @@
                   "const": "browser_scroll"
                 },
                 "arguments": {
-                  "$ref": "urn:arbol-browser:contract:1#/$defs/ScrollInput"
+                  "$ref": "urn:arbol-browser:contract:2#/$defs/ScrollInput"
                 }
               },
               "required": [
@@ -289,7 +289,7 @@
                   "const": "browser_drag"
                 },
                 "arguments": {
-                  "$ref": "urn:arbol-browser:contract:1#/$defs/DragInput"
+                  "$ref": "urn:arbol-browser:contract:2#/$defs/DragInput"
                 }
               },
               "required": [
@@ -305,7 +305,7 @@
                   "const": "browser_screenshot"
                 },
                 "arguments": {
-                  "$ref": "urn:arbol-browser:contract:1#/$defs/ScreenshotInput"
+                  "$ref": "urn:arbol-browser:contract:2#/$defs/ScreenshotInput"
                 }
               },
               "required": [
@@ -321,23 +321,7 @@
                   "const": "browser_tab_close"
                 },
                 "arguments": {
-                  "$ref": "urn:arbol-browser:contract:1#/$defs/CloseTabInput"
-                }
-              },
-              "required": [
-                "name",
-                "arguments"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "object",
-              "properties": {
-                "name": {
-                  "const": "browser_release"
-                },
-                "arguments": {
-                  "$ref": "urn:arbol-browser:contract:1#/$defs/ReleaseInput"
+                  "$ref": "urn:arbol-browser:contract:2#/$defs/CloseTabInput"
                 }
               },
               "required": [
@@ -366,7 +350,7 @@
               "const": 1
             },
             "id": {
-              "$ref": "urn:arbol-browser:contract:1#/$defs/RequestId"
+              "$ref": "urn:arbol-browser:contract:2#/$defs/RequestId"
             },
             "method": {
               "const": "open"
@@ -375,13 +359,18 @@
               "type": "object",
               "properties": {
                 "url": {
-                  "$ref": "urn:arbol-browser:contract:1#/$defs/Url"
+                  "$ref": "urn:arbol-browser:contract:2#/$defs/Url"
                 },
                 "showEmpty": {
                   "const": true
                 }
               },
-              "not": { "required": ["url", "showEmpty"] },
+              "not": {
+                "required": [
+                  "url",
+                  "showEmpty"
+                ]
+              },
               "required": [],
               "additionalProperties": false
             }
@@ -401,7 +390,7 @@
               "const": 1
             },
             "id": {
-              "$ref": "urn:arbol-browser:contract:1#/$defs/RequestId"
+              "$ref": "urn:arbol-browser:contract:2#/$defs/RequestId"
             },
             "method": {
               "const": "close"
@@ -430,7 +419,7 @@
           "const": 1
         },
         "id": {
-          "$ref": "urn:arbol-browser:contract:1#/$defs/RequestId"
+          "$ref": "urn:arbol-browser:contract:2#/$defs/RequestId"
         },
         "method": {
           "const": "ping"
@@ -457,7 +446,7 @@
           "const": 1
         },
         "id": {
-          "$ref": "urn:arbol-browser:contract:1#/$defs/RequestId"
+          "$ref": "urn:arbol-browser:contract:2#/$defs/RequestId"
         },
         "method": {
           "const": "cancel"
@@ -466,7 +455,7 @@
           "type": "object",
           "properties": {
             "request": {
-              "$ref": "urn:arbol-browser:contract:1#/$defs/RequestId"
+              "$ref": "urn:arbol-browser:contract:2#/$defs/RequestId"
             }
           },
           "required": [
@@ -487,7 +476,7 @@
       "type": "object",
       "properties": {
         "request": {
-          "$ref": "urn:arbol-browser:contract:1#/$defs/RequestId"
+          "$ref": "urn:arbol-browser:contract:2#/$defs/RequestId"
         },
         "found": {
           "type": "boolean"
@@ -503,10 +492,10 @@
       "type": "object",
       "properties": {
         "profile": {
-          "$ref": "urn:arbol-browser:contract:1#/$defs/ProfileId"
+          "$ref": "urn:arbol-browser:contract:2#/$defs/ProfileId"
         },
         "instance": {
-          "$ref": "urn:arbol-browser:contract:1#/$defs/InstanceId"
+          "$ref": "urn:arbol-browser:contract:2#/$defs/InstanceId"
         },
         "process": {
           "type": "integer",
@@ -517,7 +506,7 @@
           "type": "boolean"
         },
         "tab": {
-          "$ref": "urn:arbol-browser:contract:1#/$defs/TabId"
+          "$ref": "urn:arbol-browser:contract:2#/$defs/TabId"
         }
       },
       "required": [
@@ -532,7 +521,7 @@
       "type": "object",
       "properties": {
         "profile": {
-          "$ref": "urn:arbol-browser:contract:1#/$defs/ProfileId"
+          "$ref": "urn:arbol-browser:contract:2#/$defs/ProfileId"
         },
         "closed": {
           "type": "boolean"
@@ -559,13 +548,16 @@
           "maxLength": 40
         },
         "build": {
-          "$ref": "urn:arbol-browser:contract:1#/$defs/Build"
+          "$ref": "urn:arbol-browser:contract:2#/$defs/Build"
         },
         "contract": {
-          "const": 1
+          "const": 2
         },
         "profileFormat": {
-          "enum": [1, 2],
+          "enum": [
+            1,
+            2
+          ],
           "$comment": "The selected signed Build emits its exact supported management format. Format-2 Builds also satisfy urn:arbol-browser:profile:2#/$defs/ComponentInfo."
         },
         "stateDirectory": {
@@ -592,7 +584,7 @@
               "const": 1
             },
             "id": {
-              "$ref": "urn:arbol-browser:contract:1#/$defs/RequestId"
+              "$ref": "urn:arbol-browser:contract:2#/$defs/RequestId"
             },
             "ok": {
               "const": true
@@ -615,43 +607,40 @@
                   "additionalProperties": false
                 },
                 {
-                  "$ref": "urn:arbol-browser:contract:1#/$defs/BrowserInfo"
+                  "$ref": "urn:arbol-browser:contract:2#/$defs/BrowserInfo"
                 },
                 {
-                  "$ref": "urn:arbol-browser:contract:1#/$defs/TabsResult"
+                  "$ref": "urn:arbol-browser:contract:2#/$defs/TabsResult"
                 },
                 {
-                  "$ref": "urn:arbol-browser:contract:1#/$defs/OpenTabResult"
+                  "$ref": "urn:arbol-browser:contract:2#/$defs/OpenTabResult"
                 },
                 {
-                  "$ref": "urn:arbol-browser:contract:1#/$defs/ActionResult"
+                  "$ref": "urn:arbol-browser:contract:2#/$defs/ActionResult"
                 },
                 {
-                  "$ref": "urn:arbol-browser:contract:1#/$defs/SnapshotResult"
+                  "$ref": "urn:arbol-browser:contract:2#/$defs/SnapshotResult"
                 },
                 {
-                  "$ref": "urn:arbol-browser:contract:1#/$defs/ActionResult"
+                  "$ref": "urn:arbol-browser:contract:2#/$defs/ActionResult"
                 },
                 {
-                  "$ref": "urn:arbol-browser:contract:1#/$defs/ActionResult"
+                  "$ref": "urn:arbol-browser:contract:2#/$defs/ActionResult"
                 },
                 {
-                  "$ref": "urn:arbol-browser:contract:1#/$defs/ActionResult"
+                  "$ref": "urn:arbol-browser:contract:2#/$defs/ActionResult"
                 },
                 {
-                  "$ref": "urn:arbol-browser:contract:1#/$defs/ActionResult"
+                  "$ref": "urn:arbol-browser:contract:2#/$defs/ActionResult"
                 },
                 {
-                  "$ref": "urn:arbol-browser:contract:1#/$defs/ActionResult"
+                  "$ref": "urn:arbol-browser:contract:2#/$defs/ActionResult"
                 },
                 {
-                  "$ref": "urn:arbol-browser:contract:1#/$defs/ScreenshotPayload"
+                  "$ref": "urn:arbol-browser:contract:2#/$defs/ScreenshotPayload"
                 },
                 {
-                  "$ref": "urn:arbol-browser:contract:1#/$defs/CloseTabResult"
-                },
-                {
-                  "$ref": "urn:arbol-browser:contract:1#/$defs/ReleaseResult"
+                  "$ref": "urn:arbol-browser:contract:2#/$defs/CloseTabResult"
                 }
               ]
             }
@@ -671,13 +660,13 @@
               "const": 1
             },
             "id": {
-              "$ref": "urn:arbol-browser:contract:1#/$defs/RequestId"
+              "$ref": "urn:arbol-browser:contract:2#/$defs/RequestId"
             },
             "ok": {
               "const": false
             },
             "error": {
-              "$ref": "urn:arbol-browser:contract:1#/$defs/BrowserError"
+              "$ref": "urn:arbol-browser:contract:2#/$defs/BrowserError"
             }
           },
           "required": [
@@ -697,7 +686,7 @@
           "const": 1
         },
         "profile": {
-          "$ref": "urn:arbol-browser:contract:1#/$defs/ProfileId"
+          "$ref": "urn:arbol-browser:contract:2#/$defs/ProfileId"
         },
         "profileInstance": {
           "type": "string",
@@ -710,7 +699,7 @@
           "pattern": "^[0-9a-f]{64}$"
         },
         "instance": {
-          "$ref": "urn:arbol-browser:contract:1#/$defs/InstanceId"
+          "$ref": "urn:arbol-browser:contract:2#/$defs/InstanceId"
         },
         "nonce": {
           "type": "string",
@@ -728,10 +717,10 @@
           "pattern": "^[0-9]+$"
         },
         "build": {
-          "$ref": "urn:arbol-browser:contract:1#/$defs/Build"
+          "$ref": "urn:arbol-browser:contract:2#/$defs/Build"
         },
         "contract": {
-          "const": 1
+          "const": 2
         },
         "phase": {
           "type": "string",
@@ -768,7 +757,7 @@
       "additionalProperties": false
     },
     "CliError": {
-      "$ref": "urn:arbol-browser:contract:1#/$defs/ErrorResult"
+      "$ref": "urn:arbol-browser:contract:2#/$defs/ErrorResult"
     },
     "CliAgentId": {
       "type": "string",
@@ -793,8 +782,7 @@
             "browser_scroll",
             "browser_drag",
             "browser_screenshot",
-            "browser_tab_close",
-            "browser_release"
+            "browser_tab_close"
           ]
         },
         "arguments": {
@@ -849,13 +837,13 @@
           "const": "ready"
         },
         "contract": {
-          "const": 1
+          "const": 2
         },
         "profile": {
-          "$ref": "urn:arbol-browser:contract:1#/$defs/ProfileId"
+          "$ref": "urn:arbol-browser:contract:2#/$defs/ProfileId"
         },
         "build": {
-          "$ref": "urn:arbol-browser:contract:1#/$defs/Build"
+          "$ref": "urn:arbol-browser:contract:2#/$defs/Build"
         }
       },
       "required": [
@@ -873,7 +861,7 @@
           "const": "error"
         },
         "error": {
-          "$ref": "urn:arbol-browser:contract:1#/$defs/BrowserError"
+          "$ref": "urn:arbol-browser:contract:2#/$defs/BrowserError"
         }
       },
       "required": [
@@ -915,7 +903,7 @@
               "const": false
             },
             "error": {
-              "$ref": "urn:arbol-browser:contract:1#/$defs/BrowserError"
+              "$ref": "urn:arbol-browser:contract:2#/$defs/BrowserError"
             }
           },
           "required": [
@@ -932,12 +920,12 @@
       "type": "object",
       "properties": {
         "contract": {
-          "const": 1
+          "const": 2
         },
         "tools": {
           "type": "array",
-          "minItems": 13,
-          "maxItems": 13,
+          "minItems": 12,
+          "maxItems": 12,
           "items": {
             "type": "object",
             "properties": {
@@ -954,8 +942,7 @@
                   "browser_scroll",
                   "browser_drag",
                   "browser_screenshot",
-                  "browser_tab_close",
-                  "browser_release"
+                  "browser_tab_close"
                 ]
               },
               "description": {
@@ -987,6 +974,133 @@
       ],
       "additionalProperties": false,
       "description": "Emit every x-tools name once with self-contained input and successful result schemas. The screenshot description states that capture is unavailable in the first release."
+    },
+    "StoredRuntimeRecord": {
+      "description": "For predecessor evidence only. A Build 5e record is not a live contract-2 response or startup credential.",
+      "oneOf": [
+        {
+          "$ref": "urn:arbol-browser:wire:1#/$defs/RuntimeRecord"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "wire": {
+              "const": 1
+            },
+            "profile": {
+              "$ref": "urn:arbol-browser:contract:2#/$defs/ProfileId"
+            },
+            "profileInstance": {
+              "type": "string",
+              "maxLength": 64,
+              "pattern": "^prf_[A-Za-z0-9_-]{22}$"
+            },
+            "profilePathHash": {
+              "type": "string",
+              "maxLength": 64,
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "instance": {
+              "$ref": "urn:arbol-browser:contract:2#/$defs/InstanceId"
+            },
+            "nonce": {
+              "type": "string",
+              "maxLength": 43,
+              "pattern": "^[A-Za-z0-9_-]{43}$"
+            },
+            "pid": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "processStartId": {
+              "type": "string",
+              "maxLength": 32,
+              "pattern": "^[0-9]+$"
+            },
+            "build": {
+              "const": "5e"
+            },
+            "contract": {
+              "const": 1
+            },
+            "phase": {
+              "type": "string",
+              "enum": [
+                "starting",
+                "ready",
+                "closing"
+              ]
+            },
+            "agentSocket": {
+              "type": "string",
+              "maxLength": 103
+            },
+            "managementSocket": {
+              "type": "string",
+              "maxLength": 103
+            }
+          },
+          "required": [
+            "wire",
+            "profile",
+            "profileInstance",
+            "profilePathHash",
+            "instance",
+            "nonce",
+            "pid",
+            "processStartId",
+            "build",
+            "contract",
+            "phase",
+            "agentSocket",
+            "managementSocket"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "StoredComponentInfo": {
+      "description": "For predecessor evidence only. A Build 5e record is not a live contract-2 response or startup credential.",
+      "oneOf": [
+        {
+          "$ref": "urn:arbol-browser:wire:1#/$defs/ComponentInfo"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "const": "arbol-browser"
+            },
+            "version": {
+              "type": "string",
+              "maxLength": 40
+            },
+            "build": {
+              "const": "5e"
+            },
+            "contract": {
+              "const": 1
+            },
+            "profileFormat": {
+              "const": 2
+            },
+            "stateDirectory": {
+              "type": "string",
+              "maxLength": 4096
+            }
+          },
+          "required": [
+            "name",
+            "version",
+            "build",
+            "contract",
+            "profileFormat",
+            "stateDirectory"
+          ],
+          "additionalProperties": false
+        }
+      ]
     }
   }
 }

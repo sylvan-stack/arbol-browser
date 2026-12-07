@@ -13,12 +13,12 @@ export interface ActionTarget extends OriginalNode {
   revalidate(): Promise<void>;
 }
 /** Read preparation cannot allocate an issued command or a continuation. The
- * existing ownership host remains the only snapshot and mutation authority. */
+ * tab host remains the only snapshot and mutation authority. */
 export async function admitTarget(inspection: SnapshotInspection, execution: ActionExecution,
-  input: { tab: string; controlGeneration: number; snapshot: string; ref: string }, editing = false): Promise<ActionTarget> {
-  const check = inspection.guard(execution, true), stamp = execution.stamp;
+  input: { tab: string; snapshot: string; ref: string }, editing = false): Promise<ActionTarget> {
+  const check = inspection.guard(execution), stamp = execution.stamp;
   check();
-  if (!execution.action || input.tab !== stamp.target.id || input.controlGeneration !== stamp.generation) throw staleSnapshot();
+  if (!execution.action || input.tab !== stamp.target.id) throw staleSnapshot();
   inspection.authority.requireSnapshot(input.snapshot, stamp);
   const original = await inspection.resolve(input.snapshot, input.ref, execution, editing); check();
   const guard = () => {
@@ -41,9 +41,8 @@ export interface InterceptionAcknowledgement {
   readonly frame: InspectionFrame;
   assertCurrent(): void;
 }
-/** Every action obtains its own actual acknowledgement, including after Return.
- * It is retained through genuine queue drain/retirement; only PageReadiness's
- * existing guarded leaveAgentMode may disable interception. */
+/** Each input action obtains its own acknowledgement for this page and document.
+ * The queue switches interception off again when no changing action remains. */
 export async function interceptInput(target: ActionTarget): Promise<InterceptionAcknowledgement> {
   const { execution, frame, inspection } = target, stamp = execution.stamp;
   target.guard();

@@ -1,4 +1,4 @@
-import type { OwnershipHost, OwnershipOperations } from './handoff.js';
+import type { TabHost, TabHostOperations } from './tab-host.js';
 import type { ProtectedDispatchPort } from '../runtime/transport.js';
 import { BrowserFailure, unavailable } from '../contracts/errors.js';
 import type { TabAuthority } from './authority.js';
@@ -15,14 +15,13 @@ import { scrollTrusted } from '../automation/scroll.js';
 import { dragTrusted } from '../automation/drag.js';
 import { settledResult } from '../automation/outcomes.js';
 
-export type HostToolOperation = OwnershipOperations['agent'];
+export type HostToolOperation = TabHostOperations['agent'];
 export interface HostToolProviders {
   readonly inspection?: HostToolOperation;
   readonly mutation?: HostToolOperation;
 }
-/** ABR-30 composes this callback with createInspectionTools.agent inside the
- * genuine OwnershipOperations.agent. Open/Close/release/cancel keep their
- * existing protected ownership ports; this contribution enables no host. */
+/** Mutations and inspection share the tab host's guarded agent callback.
+ * The host itself handles opening and closing tabs and cancelling requests. */
 export function createTrustedActionTools(inspection: SnapshotInspection): { readonly agent: HostToolOperation; close(): void } {
   let closed = false;
   const agent: HostToolOperation = async (request, execution) => {
@@ -39,15 +38,13 @@ export function createTrustedActionTools(inspection: SnapshotInspection): { read
       default: throw unavailable('browser');
     }
     if (closed) throw unavailable('browser');
-    // The existing protected host records this real failure before its own
-    // canonical Take/cancel/deadline path. Do not race it from this provider.
+    // The tab host records failures and handles cancellation and deadlines.
     return settledResult(inspection, execution, result);
   };
   return Object.freeze({ agent, close() { closed = true; } });
 }
-/** Install through createHostToolOperations.inspection inside the genuine
- * OwnershipOperations.agent callback. ABR-30 owns packaged host composition;
- * this does not replace the control/health producer or enable page admission. */
+/** Inspect through the tab host's agent callback, not through a separate
+ * path to the page. The host retains page admission and health checks. */
 export function createInspectionTools(authority: TabAuthority, documents: HostDocuments, readiness: PageReadiness): {
   readonly agent: HostToolOperation;
   readonly inspection: SnapshotInspection;
@@ -70,7 +67,7 @@ export function createInspectionTools(authority: TabAuthority, documents: HostDo
   };
   return Object.freeze({ agent, inspection, secrets, close() { if (!closed) { closed = true; inspection.close(); } } });
 }
-/** Main-process contribution consumed inside OwnershipHost's actual guarded
+/** Main-process contribution consumed inside the tab host's guarded
  * ActionQueue. Providers receive its original ActionExecution and inspection
  * identity. No provider receives a raw adapter or an alternate authority. */
 export function createHostToolOperations(providers: HostToolProviders): HostToolOperation {
@@ -86,8 +83,7 @@ export function createHostToolOperations(providers: HostToolProviders): HostTool
       case 'browser_scroll': case 'browser_drag':
         if (!mutation) break;
         return mutation(request, execution, inspectionIdentity);
-      // info/list/open/close/release are implemented by OwnershipHost itself,
-      // with authentic projection/transition proofs, never provider callbacks.
+      // The tab host handles info, list, open and close with its own delivery proofs.
       default: break;
     }
     throw new BrowserFailure({ code: 'unsupported', message: 'This browser tool provider is unavailable.',
@@ -97,7 +93,7 @@ export function createHostToolOperations(providers: HostToolProviders): HostTool
 /** Production listenProtectedTransport must use this exact existing port. Its
  * authorize/execute, recipient proofs, byte commit, cancellation and disconnect
  * remain one service; infrastructure listenTransport is not an alternative. */
-export function protectedToolDispatch(host: OwnershipHost): ProtectedDispatchPort {
+export function protectedToolDispatch(host: TabHost): ProtectedDispatchPort {
   const dispatch = host.dispatch;
   for (const method of ['enroll', 'guardControl', 'authorize', 'execute', 'commitResponse', 'redactedFailure',
     'forget', 'cancel', 'disconnect', 'fatal'] as const)

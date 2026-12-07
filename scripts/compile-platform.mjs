@@ -39,7 +39,7 @@ export async function profileFormatInput() {
   const buildBytes = await readFile(join(root, 'arbol-build.json'));
   const pkg = JSON.parse(packageBytes), build = JSON.parse(buildBytes);
   if (pkg.arbolBrowser?.profileFormat !== 2 || build.dataFormat !== 2 ||
-      pkg.arbolBrowser.contract !== 1 || build.contract !== 1) throw new Error('Browser package and Build formats differ');
+      pkg.arbolBrowser.contract !== 2 || build.contract !== 2) throw new Error('Expected Browser contract 2 and profile format 2 in package and Build metadata');
   return { value: 2, packageSha256: hash(packageBytes), buildSha256: hash(buildBytes),
     flags: ['-DARBOL_BROWSER_PROFILE_FORMAT=2'] };
 }

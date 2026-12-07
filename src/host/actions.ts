@@ -1,8 +1,8 @@
 import { performance } from 'node:perf_hooks';
 import type { Contract } from '../contracts/generated.js';
-import { BrowserFailure, ForegroundWorkRequired, type ErrorCode } from '../contracts/errors.js';
-import { TabAuthority, type AuthorityStamp, type DocumentReceipt, type Invalidation, type NavigationContinuation } from './authority.js';
-import type { HandoffOperations } from './handoff.js';
+import { BrowserFailure, PageInputRefusal, type ErrorCode } from '../contracts/errors.js';
+import { TabAuthority, type AuthorityStamp, type DocumentReceipt, type Invalidation, type NavigationContinuation, type PageLife } from './authority.js';
+import type { PageWork } from './tab-host.js';
 import { refused, type TabTarget } from './tabs.js';
 import { ClassifiedGeometryRefusal, classifiedRefusal } from '../content/sensitive.js';
 
@@ -54,12 +54,15 @@ export interface CaptureReservation {
 export class ClassifiedReadRefusal extends ClassifiedGeometryRefusal {
   constructor(readonly stamp: AuthorityStamp) { super(); }
 }
-export class ClassifiedForegroundRefusal extends ForegroundWorkRequired {
-  constructor(readonly stamp: AuthorityStamp, action: string) { super('tab', action); }
+/** The queue checked the original target and no command on this action was dispatched. */
+export class ClassifiedInputRefusal extends PageInputRefusal {
+  constructor(readonly stamp: AuthorityStamp, reason: PageInputRefusal['reason'], action: string) { super(reason, action); }
 }
-interface Slot { active?: Task; waiting: Task[] }
+/** One tab's line of changing actions. `ending` is set while the tab's drag interception is being
+ * switched off: an action that arrives then waits for it. */
+interface Slot { active?: Task; waiting: Task[]; ending?: boolean }
 interface Preparation {
-  target: TabTarget; generation: number; controller: AbortController; completion: Promise<void>; retired: boolean;
+  target: TabTarget; life: PageLife; controller: AbortController; completion: Promise<void>; retired: boolean;
 }
 export interface IssuedNavigation {
   readonly token: NavigationContinuation;
@@ -70,7 +73,7 @@ export interface IssuedNavigation {
 const issuedExecutions = new WeakMap<ActionExecution, (authority: TabAuthority) => IssuedNavigation>();
 const executionQueues = new WeakMap<ActionExecution, ActionQueue>();
 /** Retain the actual queue behind an authentic execution; host composition does
- * not expose or replace OwnershipHost's private queue to install inspection. */
+ * not expose or replace the tab host's private queue to install inspection. */
 export function owningQueue(execution: ActionExecution): ActionQueue {
   const queue = executionQueues.get(execution); if (!queue) throw refused('request_refused'); return queue;
 }
@@ -79,38 +82,31 @@ export function issuedNavigation(execution: ActionExecution, authority: TabAutho
   const current = issuedExecutions.get(execution);
   if (!current) throw refused('request_refused'); return current(authority);
 }
-/** One profile-wide owner for real mutation queues and original issued work. */
-export class ActionQueue implements HandoffOperations {
+/** The record of the agents' running and waiting actions of one profile: one line of actions
+ * per tab, in which the changing actions of every agent run one at a time. */
+export class ActionQueue implements PageWork {
   private readonly slots = new Map<TabTarget, Slot>();
   private readonly tasks = new Set<Task>();
-  private readonly interrupted = new WeakMap<TabTarget, Task | undefined>();
-  private readonly awaitingManualWork = new WeakMap<TabTarget, number>();
   private readonly preparations = new Set<Preparation>();
   private readonly executions = new WeakMap<ActionExecution, Task>();
   private readonly captures = new Map<TabTarget, Task>();
   private reads = 0;
   private screenshots = 0;
+  /** `endInterception` switches a tab's drag interception off again. An agent's changing action
+   * switches it on; the person's own drags need it off. It never rejects. */
   constructor(readonly authority: TabAuthority,
-    readonly leaveAgentMode: HandoffOperations['leaveAgentMode']) {
+    readonly endInterception: (target: TabTarget) => Promise<void>) {
     authority.onInvalidate(event => this.invalidate(event));
   }
   private failure(task: Task, code: ErrorCode = 'state_changed'): BrowserFailure {
-    return new BrowserFailure({ code, message: 'The browser operation cannot complete under its original authority.', retryable: true,
+    return new BrowserFailure({ code, message: 'The browser operation could not complete.', retryable: true,
       remedy: 'Inspect fresh browser state before deciding on another action.',
       ...(task.action ? { action: task.action, dispatchOutcome: task.settled ? 'completed' : task.dispatched ? 'outcome_unknown' : 'not_dispatched' } : {}) });
   }
   private check(task: Task): void {
-    this.authority.check(task.stamp, task.mutation);
+    this.authority.check(task.stamp);
     if (task.terminal || task.retired || task.controller.signal.aborted || performance.now() >= task.deadline) throw this.failure(task, 'request_refused');
     if (task.mutation) this.authority.requireSnapshot(task.snapshot!, task.stamp);
-  }
-  private assertBackgroundInput(task: Task): void {
-    // Already-issued sequences must retain their original authority to settle.
-    if (!task.mutation || task.dispatched) return;
-    const { target, generation, document } = task.stamp;
-    const host = document.page.window;
-    if (this.awaitingManualWork.get(target) === generation || (host.hasForegroundWork() && host.selected() === document.page))
-      throw new ForegroundWorkRequired('tab');
   }
   private safe(task: Task): void {
     if (task.retired || (task.workDone && !task.captureHeld && task.issued.size === 0 && task.sequences.size === 0 && (!task.dispatched || !task.mutation || task.settled))) {
@@ -129,7 +125,7 @@ export class ActionQueue implements HandoffOperations {
   }
   run<T>(stamp: AuthorityStamp, operation: string, options: { request: string; mutation: boolean; screenshot?: boolean; snapshot?: string;
     deadline: number; signal: AbortSignal }, work: (execution: ActionExecution) => Promise<T>): Promise<ActionCompletion<T>> {
-    this.authority.check(stamp, options.mutation);
+    this.authority.check(stamp);
     this.retiredCaptures();
     if ([...this.tasks].some(task => task.stamp.attachment === stamp.attachment && task.request === options.request))
       throw refused('request_refused');
@@ -139,7 +135,7 @@ export class ActionQueue implements HandoffOperations {
     } else if (this.reads >= 4 || (options.screenshot && (this.screenshots >= 1 || this.captures.size !== 0))) throw refused('request_refused');
     if (options.signal.aborted || performance.now() >= options.deadline) throw refused('request_refused');
     let slot = this.slots.get(stamp.target);
-    if (options.mutation && slot?.active && slot.waiting.length >= 4) throw refused('request_refused');
+    if (options.mutation && (slot?.active || slot?.ending) && slot.waiting.length >= 4) throw refused('request_refused');
     if (options.mutation && !slot) { slot = { waiting: [] }; this.slots.set(stamp.target, slot); }
     let resolve!: (result: ActionCompletion<T>) => void, reject!: (error: unknown) => void, safeResolve!: () => void;
     const result = new Promise<ActionCompletion<T>>((yes, no) => { resolve = yes; reject = no; });
@@ -158,7 +154,6 @@ export class ActionQueue implements HandoffOperations {
       get command() { return task.command; }, get navigation() { return task.navigation; },
       dispatch: <U>(command: () => Promise<U>): Promise<U> => {
         this.check(task);
-        this.assertBackgroundInput(task);
         if (task.command >= Number.MAX_SAFE_INTEGER) return this.authority.exhausted();
         ++task.command;
         if (task.mutation && !task.navigation) task.navigation = this.authority.beginContinuation(stamp, task.action!, operation);
@@ -211,25 +206,20 @@ export class ActionQueue implements HandoffOperations {
       task.started = true;
       try {
         this.check(task);
-        this.assertBackgroundInput(task);
         if (!task.mutation) { task.countedRead = true; ++this.reads; if (task.screenshot) ++this.screenshots; }
         const value = await work(execution);
         if (task.mutation && (!task.settled || task.issued.size || task.sequences.size)) throw this.failure(task, 'request_refused');
-        const finalStamp = task.resultStamp ?? stamp; this.authority.check(finalStamp, task.mutation);
+        const finalStamp = task.resultStamp ?? stamp; this.authority.check(finalStamp);
         if (task.controller.signal.aborted || task.retired || performance.now() >= task.deadline) throw this.failure(task, 'request_refused');
         resolve({ value, stamp: finalStamp, ...(task.action ? { action: task.action } : {}) });
       } catch (error) {
-        // Current authority/error precedence outranks a provider's earlier
-        // classified refusal. Only this recognized read condition keeps the
-        // fixed remedy; arbitrary provider strings never cross the queue.
+        // The tab's current state outranks a provider's earlier classified
+        // refusal. Only this recognized read condition keeps the fixed remedy;
+        // arbitrary provider strings never cross the queue.
         let current = error;
-        if (task.mutation && !task.dispatched && current instanceof ForegroundWorkRequired) {
-          try {
-            this.check(task);
-            this.awaitingManualWork.set(stamp.target, stamp.generation);
-            reject(new ClassifiedForegroundRefusal(stamp, task.action!));
-            return;
-          } catch (changed) { current = changed; }
+        if (task.mutation && !task.dispatched && current instanceof PageInputRefusal) {
+          try { this.check(task); reject(new ClassifiedInputRefusal(stamp, current.reason, task.action!)); return; }
+          catch (changed) { current = changed; }
         }
         if (!task.mutation && current instanceof ClassifiedGeometryRefusal)
           try { this.authority.check(task.stamp); } catch (changed) { current = changed; }
@@ -251,17 +241,28 @@ export class ActionQueue implements HandoffOperations {
             // settlement/retirement; never dispatch a successor on wrapper exit.
             void task.safe.then(() => {
               if (current.active !== task) return;
-              delete current.active; const next = current.waiting.shift();
-              if (next) { current.active = next; next.start(); }
-              else this.slots.delete(stamp.target);
+              delete current.active; void this.advance(stamp.target, current);
             });
           }
         }
       }
     };
-    if (task.mutation) { if (slot!.active) slot!.waiting.push(task); else { slot!.active = task; task.start(); } }
+    if (task.mutation) { if (slot!.active || slot!.ending) slot!.waiting.push(task); else { slot!.active = task; task.start(); } }
     else task.start();
     return result;
+  }
+  /** The tab's line moves on. When no action waits, the tab's drag interception is switched off
+   * before the line is given up, so that the interception ends with the last action. */
+  private async advance(target: TabTarget, slot: Slot): Promise<void> {
+    if (!slot.waiting.length) { slot.ending = true; await this.endInterception(target); delete slot.ending; }
+    if (this.slots.get(target) !== slot) return;
+    const next = slot.waiting.shift();
+    if (next) { slot.active = next; next.start(); } else this.slots.delete(target);
+  }
+  /** Switches the tab's drag interception off when no changing action runs or waits in the tab. */
+  quiet(target: TabTarget): void {
+    if (this.slots.has(target)) return;
+    const slot: Slot = { waiting: [] }; this.slots.set(target, slot); void this.advance(target, slot);
   }
   /** Capture uses this queue, not a second lock which input could bypass. The
    * reservation precedes every engine-state change and includes orphaned issued
@@ -306,21 +307,21 @@ export class ActionQueue implements HandoffOperations {
       this.cancelTask(task, 'state_changed');
     }
     for (const preparation of this.preparations) if (preparation.target === event.target &&
-        (this.authority.wasClosed(event.target) || this.authority.state(event.target).generation !== preparation.generation))
+        (this.authority.wasClosed(event.target) || this.authority.life(event.target) !== preparation.life))
       preparation.controller.abort();
   }
   /** Real initial/readiness work is tracked even before a content stamp exists.
    * The document producer additionally fences its own physical epoch/job on
    * every continuation, including navigation it initiated itself. */
-  prepare(target: TabTarget, generation: number, work: (signal: AbortSignal, assertCurrent: () => void) => Promise<void>): Promise<void> {
-    this.authority.expected(target, generation);
+  prepare(target: TabTarget, life: PageLife, work: (signal: AbortSignal, assertCurrent: () => void) => Promise<void>): Promise<void> {
+    this.authority.expected(target, life);
     if ([...this.preparations].some(value => value.target === target)) throw refused('request_refused');
     let resolve!: () => void, reject!: (error: unknown) => void;
     const completion = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
-    const preparation: Preparation = { target, generation, controller: new AbortController(), completion, retired: false };
+    const preparation: Preparation = { target, life, controller: new AbortController(), completion, retired: false };
     this.preparations.add(preparation);
     const assertCurrent = () => {
-      this.authority.expected(target, generation);
+      this.authority.expected(target, life);
       if (preparation.retired || preparation.controller.signal.aborted || !this.preparations.has(preparation) || target.page.retirement())
         throw refused('state_changed');
     };
@@ -342,31 +343,30 @@ export class ActionQueue implements HandoffOperations {
     if (!task || !task.mutation || !task.started || task.workDone || task.retired || !task.terminal || !task.settled ||
         !task.dispatched || task.issued.size || task.sequences.size || task.controller.signal.aborted || performance.now() >= task.deadline)
       throw task ? this.failure(task, 'request_refused') : refused('request_refused');
-    const stamp = task.resultStamp ?? task.stamp; this.authority.check(stamp, true); return stamp;
+    const stamp = task.resultStamp ?? task.stamp; this.authority.check(stamp); return stamp;
   }
   cancel(recipient: string, request: string): void {
     const task = [...this.tasks].find(task => task.stamp.attachment.id === recipient && task.request === request);
     if (task) this.cancelTask(task, 'request_refused');
   }
-  stop(target: TabTarget): void {
-    const current = [...this.tasks].find(task => task.stamp.target === target && task.mutation && task.dispatched);
-    this.interrupted.set(target, current);
-    this.invalidate({ target });
+  /** The tabs in which the agent has a changing action that reached the page and has not settled. */
+  reached(recipient: string): readonly TabTarget[] {
+    return [...new Set([...this.tasks].filter(task => task.stamp.attachment.id === recipient && task.mutation && task.dispatched &&
+      !task.settled && !task.retired).map(task => task.stamp.target))];
   }
-  unsafe(target: TabTarget): boolean {
-    return this.captures.has(target) || [...this.preparations].some(value => value.target === target && !value.retired) ||
-      [...this.tasks].some(task => task.stamp.target === target && !task.retired &&
-      (task.issued.size !== 0 || task.sequences.size !== 0 || (task.dispatched && task.mutation && !task.settled) || (task.started && !task.workDone)));
+  /** Work that was stopped or that ended without a result: its request was cancelled, its agent
+   * disconnected, it reached its deadline, it failed, or its page failed or closed. */
+  private ended(target: TabTarget): Task[] {
+    return [...this.tasks].filter(task => task.stamp.target === target && !task.retired && (task.workDone || task.controller.signal.aborted));
   }
-  async drain(target: TabTarget, _deadline: number): Promise<Contract<'browser.SettledAction'> | undefined> {
-    await Promise.all([...this.tasks].filter(task => task.stamp.target === target).map(task => task.safe).concat(
-      [...this.preparations].filter(value => value.target === target).map(value => value.completion.catch(() => {}))));
-    return this.outcome(target);
+  /** Whether such work still has a command with the page, holds its capture, left an input sequence
+   * unfinished, or reached the page as a changing action and did not settle. */
+  stranded(target: TabTarget): boolean {
+    return this.ended(target).some(task => task.captureHeld || task.issued.size !== 0 || task.sequences.size !== 0 ||
+      (task.mutation && task.dispatched && !task.settled));
   }
-  outcome(target: TabTarget): Contract<'browser.SettledAction'> | undefined {
-    const task = this.interrupted.get(target);
-    return task?.action ? { action: task.action, status: task.settled ? 'completed' : task.dispatched ? 'outcome_unknown' : 'not_dispatched' } : undefined;
-  }
+  /** Resolves once all such work in the tab has settled. Work that does not settle keeps it waiting. */
+  async settled(target: TabTarget): Promise<void> { await Promise.all(this.ended(target).map(task => task.safe)); }
   retired(target: TabTarget): void {
     this.retiredCaptures();
     for (const task of [...this.tasks]) if (task.stamp.target === target) {
@@ -375,7 +375,7 @@ export class ActionQueue implements HandoffOperations {
       if (task.captureHeld) continue;
       task.retired = true; this.cancelTask(task, 'state_changed');
     }
-    this.slots.delete(target); this.interrupted.delete(target);
+    this.slots.delete(target);
     for (const preparation of [...this.preparations]) if (preparation.target === target) {
       preparation.retired = true; this.preparations.delete(preparation); preparation.controller.abort();
     }

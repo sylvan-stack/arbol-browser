@@ -4964,7 +4964,7 @@ static bool inspectExit(ExitInspection& job) {
     if(!shared||previous==(id)NSNull.null) return false;
     const auto& proof=*job.sharedPredecessor;
     return runtime(previous,@{@"profile":profile,@"profileInstance":input[@"profileInstance"],
-      @"profilePathHash":input[@"profilePathHash"],@"build":proof.sharedBuild})&&
+      @"profilePathHash":input[@"profilePathHash"],@"build":proof.sharedBuild},true)&&
       [previous[@"pid"] isEqual:proof.sharedMain[@"pid"]]&&[previous[@"processStartId"] isEqual:proof.sharedMain[@"startId"]];
   };
   // Long read-only verification yields this same stable short Claim while
@@ -5061,13 +5061,13 @@ static bool inspectExit(ExitInspection& job) {
     if(!continuity()||!verifyRetainedMigration(proof,job)||!continuity()) return false;
     if(input[@"previous"]!=NSNull.null) {
       id previous=input[@"previous"];
-      bool latest=closed&&closed[@"runtime"]!=NSNull.null&&runtime(previous,closed)&&sameRuntimeBinding(previous,closed[@"runtime"]);
-      bool writer=proof.data&&proof.data[@"runtime"]!=NSNull.null&&runtime(previous,proof.data)&&sameRuntimeBinding(previous,proof.data[@"runtime"]);
+      bool latest=closed&&closed[@"runtime"]!=NSNull.null&&runtime(previous,closed,true)&&sameRuntimeBinding(previous,closed[@"runtime"]);
+      bool writer=proof.data&&proof.data[@"runtime"]!=NSNull.null&&runtime(previous,proof.data,true)&&sameRuntimeBinding(previous,proof.data[@"runtime"]);
       bool prefix=false;
       if(unused) {
         std::string raw; NSDictionary* witness=nil; struct stat identity{};
         if(!exitReceiptAt(closed[@"terminal"][@"path"],raw,witness,identity)||![digest(raw) isEqual:closed[@"terminal"][@"digest"]]) return false;
-        prefix=runtime(previous,closed)&&[previous[@"phase"] isEqual:@"starting"]&&
+        prefix=runtime(previous,closed,true)&&[previous[@"phase"] isEqual:@"starting"]&&
           [previous[@"pid"] isEqual:witness[@"actor"][@"pid"]]&&[previous[@"processStartId"] isEqual:witness[@"actor"][@"startId"]];
       }
       if(!latest&&!writer&&!prefix) return false;
@@ -5222,12 +5222,12 @@ static bool inspectExit(ExitInspection& job) {
       }
       if(closed&&input[@"previous"]!=NSNull.null) {
         NSDictionary* previous=input[@"previous"];
-        bool latest=closed[@"runtime"]!=NSNull.null&&runtime(previous,closed)&&sameRuntimeBinding(previous,closed[@"runtime"]);
-        bool writer=data&&data[@"runtime"]!=NSNull.null&&runtime(previous,data)&&sameRuntimeBinding(previous,data[@"runtime"]);
+        bool latest=closed[@"runtime"]!=NSNull.null&&runtime(previous,closed,true)&&sameRuntimeBinding(previous,closed[@"runtime"]);
+        bool writer=data&&data[@"runtime"]!=NSNull.null&&runtime(previous,data,true)&&sameRuntimeBinding(previous,data[@"runtime"]);
         // acquireInstance can publish the genuine starting record before the
         // next native preparation binds it into claim.json. A no-use original
         // still binds that physical starting identity through its full actor.
-        bool prefix=unused&&runtime(previous,closed)&&[previous[@"phase"] isEqual:@"starting"]&&
+        bool prefix=unused&&runtime(previous,closed,true)&&[previous[@"phase"] isEqual:@"starting"]&&
           [previous[@"pid"] isEqual:unusedReceipt[@"actor"][@"pid"]]&&
           [previous[@"processStartId"] isEqual:unusedReceipt[@"actor"][@"startId"]];
         bool abandoned=preSpawn&&[previous isEqual:current[@"runtime"]];

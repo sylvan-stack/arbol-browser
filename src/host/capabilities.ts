@@ -5,7 +5,7 @@ import { assertProductionSessions, type ProfileSessions } from '../profiles/sess
 import { assertSharedProfileRuntime, isHostCustody, type HostCustody, type SharedProfileRuntime } from '../runtime/custody.js';
 import { assertNativeFailureBoundary } from '../runtime/bootstrap.js';
 import { assertNativeFeatures } from '../native/features.js';
-import { staleSnapshot, type RecoveryTransition, type TabAuthority } from './authority.js';
+import { staleSnapshot, type PageLife, type RecoveryTransition, type TabAuthority } from './authority.js';
 import { physicalFrames, type HostDocument, type HostDocuments } from './documents.js';
 import type { InspectionFrame, PageReadiness } from './readiness.js';
 import { assertPageSurface, type PageSurface } from './windows.js';
@@ -15,14 +15,14 @@ export type UserPermission = 'geolocation' | 'notifications' | 'clipboard-read' 
   'fullscreen' | 'pointerLock';
 export interface UserPermissionScope {
   readonly target: TabTarget; readonly page: PageSurface; readonly document: HostDocument;
-  readonly generation: number; readonly origin: string;
+  readonly life: PageLife; readonly origin: string;
   assertCurrent(): void;
 }
 /** Host-only existing trusted-user consent. Never a website message, renderer
  * boolean, client label or agent permission upgrade. Missing consent denies. */
 export type UserPermissionPolicy = (scope: UserPermissionScope, permission: UserPermission) => boolean;
 interface ChooserAcknowledgement {
-  readonly frame: InspectionFrame; readonly generation: number;
+  readonly frame: InspectionFrame; readonly life: PageLife;
 }
 interface PageRecord {
   readonly target: TabTarget; readonly page: PageSurface; readonly contents: WebContents;
@@ -30,20 +30,20 @@ interface PageRecord {
   readonly dialog: (...args: any[]) => void;
   readonly choosers: Map<string, ChooserAcknowledgement>;
   readonly modals: Set<object>; readonly denyModalReplies: Set<() => void>;
-  readonly generation: number; readonly recovery: RecoveryTransition | undefined;
+  readonly life: PageLife; readonly recovery: RecoveryTransition | undefined;
   initial: 'unarmed' | 'arming' | 'armed' | 'consumed' | 'failed';
   initialArm?: Promise<void>; initialChannel?: object; initialFrame?: string; seededBlank?: true;
   active: boolean;
 }
 const installed = new WeakSet<object>();
-// BRW-D36 denies write consent even to a current user-controlled tab. Read
+// BRW-D36 denies write consent in every tab. Read
 // consent remains independent; no policy callback can approve clipboard writes.
 const userPermissions = new Set<string>(['geolocation', 'notifications', 'clipboard-read', 'fullscreen', 'pointerLock']);
 const attentionPermissions = new Set<string>(['notifications', 'fullscreen', 'pointerLock']);
 const chooserKey = (frame: InspectionFrame) => JSON.stringify([frame.session ?? null, frame.frameId]);
 function unavailableBoundary(): BrowserFailure {
   return new BrowserFailure({ code: 'unsupported', message: 'The required agent capability boundary is unavailable.', retryable: false,
-    remedy: 'Use Take control or a complete qualified browser Build.' });
+    remedy: 'Use a complete qualified browser Build.' });
 }
 function acknowledge(value: unknown): void {
   if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length) throw staleSnapshot();
@@ -99,7 +99,7 @@ export class HostCapabilities {
       this.identity(); callback({});
     }, { useSystemPicker: false });
     website.on('will-download', (event) => {
-      // Version 1 promises no OS file workflow in either mode. Refuse before
+      // Contract 2 offers no OS file workflow in any tab. Refuse before
       // a Save dialog, without reading DownloadItem paths, URLs or content.
       this.identity(); event.preventDefault();
     });
@@ -146,18 +146,17 @@ export class HostCapabilities {
   }
   private userScope(record: PageRecord): UserPermissionScope {
     this.original(record);
-    const state = this.authority.state(record.target), receipt = this.documents.current(record.target);
-    const generation = state.generation;
+    const life = this.authority.life(record.target), receipt = this.documents.current(record.target);
     const check = () => {
       this.original(record); this.documents.assertCurrent(record.target, receipt);
-      const current = this.authority.state(record.target);
-      if (current.controller.kind !== 'user' || current.handoff !== 'idle' || current.generation !== generation || !receipt.ready ||
+      const current = this.authority.expected(record.target, life);
+      if (!current.inputReady || !receipt.ready ||
           record.page.binding().blocked || record.page.window.selected() !== record.page || record.contents.mainFrame !== receipt.frame.handle)
         throw unavailableBoundary();
     };
     check(); const origin = new URL(receipt.frame.handle.url).origin;
     if (!['http:', 'https:'].includes(new URL(origin).protocol)) throw unavailableBoundary();
-    return Object.freeze({ target: record.target, page: record.page, document: receipt, generation, origin, assertCurrent: check });
+    return Object.freeze({ target: record.target, page: record.page, document: receipt, life, origin, assertCurrent: check });
   }
   private requestScope(contents: WebContents, main: boolean, address: string | undefined): UserPermissionScope {
     const record = this.contents.get(contents);
@@ -172,14 +171,14 @@ export class HostCapabilities {
     this.identity(); assertPageSurface(target.page);
     if (recovery) {
       this.authority.assertRecovery(recovery);
-      if (recovery.target !== target || recovery.original === target.page || recovery.generation <= 1) throw unavailableBoundary();
+      if (recovery.target !== target || recovery.original === target.page || this.authority.life(target) !== recovery.life) throw unavailableBoundary();
     }
     if (this.closed || this.records.has(target) || this.records.size >= 64 || target.page.session !== this.sessions.website || target.page.retirement()) throw unavailableBoundary();
     const page = target.page, contents = page.view.webContents, emitter = contents as unknown as EventEmitter;
     if (this.contents.has(contents) || contents.session !== this.sessions.website || !['', 'about:blank'].includes(contents.getURL())) throw unavailableBoundary();
     const binding = page.binding(), state = this.authority.state(target);
-    const generation = recovery?.generation ?? 1;
-    if (binding.revision !== 0 || !binding.blocked || state.generation !== generation || state.inputReady || state.navigation !== undefined ||
+    const life = this.authority.life(target);
+    if (binding.revision !== 0 || !binding.blocked || state.inputReady || state.navigation !== undefined ||
         this.documents.originalReceipt(target, page) !== undefined || contents.navigationHistory.length() > 1) throw unavailableBoundary();
     const raw = EventEmitter.prototype.rawListeners.call(emitter, '-run-dialog');
     const listeners = EventEmitter.prototype.listeners.call(emitter, '-run-dialog');
@@ -217,7 +216,7 @@ export class HostCapabilities {
       });
     };
     record = { target, page, contents, emitter, stockDialog: stock, dialog, choosers: new Map(), modals, denyModalReplies,
-      generation, recovery, active: true, initial: 'unarmed' };
+      life, recovery, active: true, initial: 'unarmed' };
     this.records.set(target, record); this.contents.set(contents, record);
     EventEmitter.prototype.removeListener.call(emitter, '-run-dialog', stock);
     EventEmitter.prototype.on.call(emitter, '-run-dialog', dialog);
@@ -229,7 +228,7 @@ export class HostCapabilities {
     if (record.recovery) this.authority.assertRecovery(record.recovery);
     const binding = record.page.binding(), state = this.authority.state(record.target);
     if (!['unarmed', 'arming', 'armed'].includes(record.initial) || binding.revision !== 0 || !binding.blocked ||
-        state.generation !== record.generation ||
+        this.authority.life(record.target) !== record.life ||
         state.inputReady || state.navigation !== undefined || this.documents.originalReceipt(record.target, record.page) !== undefined ||
         !['', 'about:blank'].includes(record.contents.getURL()) || record.contents.navigationHistory.length() > 1 || record.modals.size)
       throw unavailableBoundary();
@@ -309,25 +308,25 @@ export class HostCapabilities {
     this.readiness.assertInspection(frame, guard);
     const target = this.documents.target(frame.receipt), record = this.records.get(target);
     if (!record || record.page !== frame.receipt.page || !frame.physical) throw unavailableBoundary();
-    const generation = this.authority.state(target).generation;
+    const life = this.authority.life(target);
     const check = () => {
       this.original(record); this.readiness.assertInspection(frame, guard);
-      if (this.authority.state(target).generation !== generation || frame.receipt.page !== record.page || this.documents.target(frame.receipt) !== target)
+      if (this.authority.life(target) !== life || frame.receipt.page !== record.page || this.documents.target(frame.receipt) !== target)
         throw staleSnapshot();
     };
     check(); acknowledge(await this.readiness.command(record.page, check, 'Page.setInterceptFileChooserDialog', { enabled: true, cancel: true }, frame.session));
     check(); if (record.choosers.size >= 256 && !record.choosers.has(chooserKey(frame))) throw unavailableBoundary();
-    record.choosers.set(chooserKey(frame), Object.freeze({ frame, generation }));
+    record.choosers.set(chooserKey(frame), Object.freeze({ frame, life }));
   }
   assertChooserCoverage(receipt: HostDocument, frames: readonly InspectionFrame[], guard: () => void): void {
     const target = this.documents.target(receipt), record = this.records.get(target);
     if (!record || record.page !== receipt.page || record.initial !== 'consumed' || record.modals.size || frames.length !== receipt.frames.length) throw unavailableBoundary();
-    this.original(record); const generation = this.authority.state(target).generation;
+    this.original(record); const life = this.authority.life(target);
     const seen = new Set<object>();
     for (const frame of frames) {
       this.readiness.assertInspection(frame, guard); const ack = record.choosers.get(chooserKey(frame));
       if (!frame.physical || !receipt.frames.includes(frame.physical) || seen.has(frame.physical) || frame.receipt !== receipt || !ack ||
-          ack.generation !== generation || ack.frame.receipt !== receipt || ack.frame.physical !== frame.physical || ack.frame.session !== frame.session)
+          ack.life !== life || ack.frame.receipt !== receipt || ack.frame.physical !== frame.physical || ack.frame.session !== frame.session)
         throw unavailableBoundary();
       seen.add(frame.physical);
     }

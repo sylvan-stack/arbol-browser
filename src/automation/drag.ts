@@ -12,7 +12,7 @@ import { agentURL } from './navigation.js';
 
 function permittedPayload(data: ActionDragData, previous: string): void {
   const refuse = () => { throw new BrowserFailure({ code: 'unsupported', message: 'This drag payload is outside the browser contract.',
-    retryable: false, remedy: 'Use Take control for this drag.' }); };
+    retryable: false, remedy: 'Choose a supported drag within the page.' }); };
   if (!data.items.length || data.items.length > 16 || !data.dragOperationsMask || (data.dragOperationsMask & ~19)) refuse();
   let bytes = 0;
   for (const item of data.items) {
@@ -52,11 +52,11 @@ export async function dragTrusted(inspection: SnapshotInspection, execution: Act
       await observation.drag('dragOver', await observation.dragPoint(), data);
       drop = await observation.drag('drop', await observation.dragPoint(), data);
     } else await observation.assertPointerDrag(move);
-    // The normal requested final release only; no error/Take cleanup input.
+    // Only the requested final release; never synthesize cleanup input after a stop.
     const release = await observation.mouse('mouseReleased', await observation.dragPoint());
     await observation.settleDrag(press, move, release, drop); source.guard(); destination.guard();
     return { tab: execution.stamp.target.id, action: execution.action!, status: 'completed',
-      controlGeneration: execution.stamp.generation, navigation: execution.stamp.document.navigation,
+      navigation: execution.stamp.document.navigation,
       pageAvailability: source.frame.receipt.availability, inputReady: source.frame.receipt.ready };
   } finally { await observation.close(); }
 }

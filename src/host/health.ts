@@ -1,6 +1,6 @@
 import { performance } from 'node:perf_hooks';
 import { BrowserFailure } from '../contracts/errors.js';
-import { TabAuthority, staleSnapshot } from './authority.js';
+import { TabAuthority, staleSnapshot, type PageLife } from './authority.js';
 import type { DocumentEvent, DocumentFault, HostDocument, HostDocuments } from './documents.js';
 import type { PageReadiness } from './readiness.js';
 import type { PageSurface } from './windows.js';
@@ -22,7 +22,7 @@ export interface HealthStatus {
   readonly affectedTabs: readonly string[];
 }
 export interface RecoveryAttempt {
-  readonly target: TabTarget; readonly original: PageSurface; readonly generation: number;
+  readonly target: TabTarget; readonly original: PageSurface; readonly life: PageLife;
 }
 interface AttemptState { record: HealthRecord; active: boolean; stopping: boolean; affected: Set<string> }
 interface Heartbeat {
@@ -35,7 +35,7 @@ interface HealthRecord {
   original?: FailureObservation; fault?: FailureObservation; recoveryError?: RecoveryError;
   failures: FailureObservation[]; recoveryErrors: RecoveryError[]; intentional: RecoveryError[]; affected: Set<string>;
 }
-/** Host health runs in user/private mode too. No controller, load event,
+/** Host health runs for every page, whoever is at work in it. No load event,
  * responsive label or new document can clear its latched fault. */
 export class RendererHealth {
   private readonly records = new Map<TabTarget, HealthRecord>();
@@ -132,13 +132,10 @@ export class RendererHealth {
     record.failures.push(observed); record.original ??= observed;
     if (record.fault?.availability !== 'crashed' || observed.availability === 'crashed') record.fault = observed;
     record.phase = record.attempt ? 'recovering' : record.fault.availability;
-    // The actual owner closes visibility/input and begins its real bounded
-    // release before this method returns. A label-only callback is not enough.
+    // The tab host refuses the agents' calls, turns the input block on and begins
+    // the bounded stop before this method returns. A label-only callback is not enough.
     const released = this.release(fault);
-    if (!this.owner.wasClosed(fault.target)) {
-      const state = this.owner.state(fault.target);
-      if (state.controller.kind !== 'user' || state.inputReady) return this.owner.exhausted();
-    }
+    if (!this.owner.wasClosed(fault.target) && this.owner.state(fault.target).inputReady) return this.owner.exhausted();
     void released.catch(() => {
       if (!this.owner.wasClosed(fault.target) && fault.target.page === fault.page && !record.attempt) return this.owner.exhausted();
     }).catch(() => {});
@@ -152,20 +149,18 @@ export class RendererHealth {
       intentionalTerminations: Object.freeze([...record.intentional]), affectedTabs: Object.freeze([...record.affected]) });
   }
   recovering(target: TabTarget): boolean { return Boolean(this.records.get(target)?.attempt); }
-  beginRecovery(target: TabTarget, original: PageSurface, generation: number): RecoveryAttempt {
+  beginRecovery(target: TabTarget, original: PageSurface, life: PageLife): RecoveryAttempt {
     if (this.closed || this.owner.wasClosed(target)) throw refused('state_changed');
-    const state = this.owner.expected(target, generation), record = this.record(target, original);
-    if (record.attempt || state.controller.kind !== 'user' || state.handoff !== 'idle' || state.inputReady || target.page !== original)
-      throw refused('request_refused');
-    const attempt = Object.freeze({ target, original, generation });
+    const state = this.owner.expected(target, life), record = this.record(target, original);
+    if (record.attempt || state.inputReady || target.page !== original) throw refused('request_refused');
+    const attempt = Object.freeze({ target, original, life });
     this.attempts.set(attempt, { record, active: true, stopping: false, affected: new Set() });
     record.attempt = attempt; record.phase = 'recovering'; this.cancelHeartbeat(record); this.increment(record); return attempt;
   }
   assertAttempt(attempt: RecoveryAttempt): void {
     const value = this.attempts.get(attempt);
     if (!value?.active || value.record.attempt !== attempt || this.closed || this.owner.wasClosed(attempt.target)) throw staleSnapshot();
-    const state = this.owner.expected(attempt.target, attempt.generation);
-    if (state.controller.kind !== 'user' || state.handoff !== 'idle') throw staleSnapshot();
+    this.owner.expected(attempt.target, attempt.life);
   }
   stopping(attempt: RecoveryAttempt): void { this.assertAttempt(attempt); this.attempts.get(attempt)!.stopping = true; }
   replaced(attempt: RecoveryAttempt, page: PageSurface): void {
@@ -183,9 +178,8 @@ export class RendererHealth {
   }
   prepareRecoveryCompletion(attempt: RecoveryAttempt, receipt: HostDocument): Readonly<{ assertCurrent(): void; commit(): void }> {
     this.assertAttempt(attempt); this.documents.assertCurrent(attempt.target, receipt);
-    const value = this.attempts.get(attempt)!, revision = value.record.revision, state = this.owner.state(attempt.target);
-    if (receipt.page === attempt.original || receipt.page !== attempt.target.page || !receipt.ready || receipt.availability !== 'ready' ||
-        state.controller.kind !== 'user' || state.handoff !== 'idle')
+    const value = this.attempts.get(attempt)!, revision = value.record.revision;
+    if (receipt.page === attempt.original || receipt.page !== attempt.target.page || !receipt.ready || receipt.availability !== 'ready')
       throw staleSnapshot();
     const assertCurrent = () => {
       this.assertAttempt(attempt); this.documents.assertCurrent(attempt.target, receipt);

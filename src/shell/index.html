@@ -32,29 +32,21 @@
     </div>
     <div class="tab-state">
       <div id="state" class="facts" role="status" aria-live="polite">
-        <strong id="owner"><span id="agent-label" dir="auto"></span> <span id="owner-text"></span></strong>
+        <strong id="empty"></strong>
         <span id="availability"></span>
         <span id="input"></span>
         <span id="status"></span>
       </div>
-      <button id="take" class="primary" hidden>Take control</button>
       <p id="profile-status" role="status" aria-live="polite"></p>
       <p id="problem" role="alert"></p>
-      <details id="tab-actions" hidden>
-        <summary>Tab actions</summary>
-        <div class="actions">
-          <select id="client" aria-label="Agent" hidden></select>
-          <button id="share" hidden>Share</button>
-          <button id="return" hidden>Return control</button>
-          <button id="recover" hidden>Recover page</button>
-          <div id="grants" class="actions" aria-label="Sharing permissions"></div>
-          <div id="recovery-confirmation" role="group" aria-label="Confirm recovery" hidden>
-            <p>Recovery discards unsaved page state. Interrupted actions will not be replayed.</p>
-            <button id="recover-cancel">Keep page</button>
-            <button id="recover-confirm">Recover and discard page state</button>
-          </div>
+      <div id="recovery" hidden>
+        <button id="recover">Recover page</button>
+        <div id="recovery-confirmation" role="group" aria-label="Confirm recovery" hidden>
+          <p>Recovery discards unsaved page state. Interrupted actions will not be replayed.</p>
+          <button id="recover-cancel">Keep page</button>
+          <button id="recover-confirm">Recover and discard page state</button>
         </div>
-      </details>
+      </div>
     </div>
   </aside>
 </body>

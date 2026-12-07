@@ -7,8 +7,8 @@ import type { Contract } from '../contracts/generated.js';
 import { validator } from '../contracts/schema.js';
 import { BrowserFailure, unavailable } from '../contracts/errors.js';
 import { assertNativeFailureBoundary, type NativeFailureBoundary } from '../runtime/bootstrap.js';
-import { staleSnapshot, type RecoveryTransition } from './authority.js';
-import { bounded, createOwnershipHost, type OwnershipHost } from './handoff.js';
+import { staleSnapshot, type PageLife, type RecoveryTransition } from './authority.js';
+import { bounded, createTabHost, type TabHost } from './tab-host.js';
 import { HostCapabilities } from './capabilities.js';
 import { createHostToolOperations, createInspectionTools, createTrustedActionTools, type HostToolOperation } from './tool-dispatch.js';
 import { physicalFrames, HostDocuments, type HostDocument, type PhysicalFrame } from './documents.js';
@@ -19,7 +19,7 @@ import type { ShellRegistration } from './shell-ipc.js';
 import { assertTabRegistry, refused, userURL, type TabRegistry, type TabTarget } from './tabs.js';
 
 export interface RecoveryReport {
-  readonly tab: string; readonly generation: number; readonly status: 'recovered' | 'failed';
+  readonly tab: string; readonly status: 'recovered' | 'failed';
   readonly stop: 'already-retired' | 'already-gone' | 'terminated' | 'unproved';
   readonly affectedTabs: readonly string[];
   readonly changedDuringStop: readonly string[];
@@ -40,12 +40,12 @@ class RecoveryFailure extends BrowserFailure {
 }
 function recoveryFailed(reason: string): RecoveryFailure { return new RecoveryFailure(reason); }
 /** Explicit trusted-shell replacement only. No reload of an original page,
- * POST/history restoration, action retry or agent lease is implemented here. */
+ * POST/history restoration or action retry is implemented here. */
 export class PageRecovery {
   private registry?: TabRegistry;
   private readonly pending = new Map<TabTarget, Job>();
   private readonly reports = new Map<TabTarget, RecoveryReport>();
-  constructor(readonly host: OwnershipHost, readonly documents: HostDocuments, readonly health: RendererHealth,
+  constructor(readonly host: TabHost, readonly documents: HostDocuments, readonly health: RendererHealth,
     readonly commit: (transition: RecoveryTransition, receipt: HostDocument, assertCurrent: () => void) => void,
     readonly preparePage: (target: TabTarget, guard: () => void, transition?: RecoveryTransition) => Promise<() => void>) {
     assertNativeFailureBoundary(host.authority.boundary);
@@ -204,17 +204,17 @@ export class PageRecovery {
       return 'terminated';
     } finally { for (const remove of listeners) remove(); }
   }
-  async recover(target: TabTarget, expected: number, context: { readonly deadline: number; assertCurrent(): void }): Promise<void> {
+  async recover(target: TabTarget, expected: PageLife, context: { readonly deadline: number; assertCurrent(): void }): Promise<void> {
     this.native(); const tabs = this.tabs(), owner = this.host.authority, original = target.page;
     if (this.pending.has(target) || tabs.get(target.id) !== target || tabs.selected(original.window) !== target) throw refused('request_refused');
     const before = owner.expected(target, expected);
-    if (before.controller.kind !== 'user' || before.handoff !== 'idle' || before.inputReady || before.pageAvailability === 'ready')
+    if (before.inputReady || before.pageAvailability === 'ready')
       throw refused('request_refused');
     const deadline = Math.min(context.deadline, performance.now() + 8000), workDeadline = deadline - 1000;
     if (performance.now() >= workDeadline) throw recoveryFailed('timeout');
     const checkContext = () => { const result: unknown = context.assertCurrent(); if (result !== undefined) return owner.exhausted(); };
     checkContext(); const address = userURL(this.documents.lastSafeURL(target));
-    const transition = owner.beginRecovery(target, expected), attempt = this.health.beginRecovery(target, original, transition.generation);
+    const transition = owner.beginRecovery(target, expected), attempt = this.health.beginRecovery(target, original, transition.life);
     const job: Job = { active: true, controller: new AbortController(), transition, attempt, original, deadline, workDeadline, committed: false };
     this.pending.set(target, job); owner.changed();
     const guard = () => {
@@ -261,7 +261,7 @@ export class PageRecovery {
       job.committed = true; // before any post-commit readback/report/notification can reject
       healthCommit.commit();
       if (!owner.wasClosed(target)) {
-        this.reports.set(target, Object.freeze({ tab: target.id, generation: transition.generation, status: 'recovered', stop,
+        this.reports.set(target, Object.freeze({ tab: target.id, status: 'recovered', stop,
           affectedTabs: this.health.affectedTabs(attempt), changedDuringStop: Object.freeze([...changed]),
           frameEffects: Object.freeze(effects.map(effect => Object.freeze(effect))) })); owner.changed();
       }
@@ -276,7 +276,7 @@ export class PageRecovery {
       if (job.replacement) await this.retirement(job.replacement, deadline);
       else if (!original.retirement() || original.retirement()!.phase !== 'retired') await this.retirement(original, deadline);
       if (!owner.wasClosed(target)) {
-        this.reports.set(target, Object.freeze({ tab: target.id, generation: transition.generation, status: 'failed', stop, error: reason,
+        this.reports.set(target, Object.freeze({ tab: target.id, status: 'failed', stop, error: reason,
           affectedTabs: this.health.affectedTabs(attempt), changedDuringStop: Object.freeze([...changed]),
           frameEffects: Object.freeze(effects.map(effect => Object.freeze(effect))) })); owner.changed();
       }
@@ -292,7 +292,7 @@ export class PageRecovery {
 export type ControlIdentity = Readonly<Omit<Contract<'browser.BrowserInfo'>, 'client'>>;
 export interface RendererControl {
   readonly pageAdmission: false;
-  readonly ownership: OwnershipHost;
+  readonly tabHost: TabHost;
   readonly documents: HostDocuments;
   readonly readiness: PageReadiness;
   readonly health: RendererHealth;
@@ -307,7 +307,7 @@ export function createRendererControl(boundary: NativeFailureBoundary, identity:
   protection: { sessions: ProfileSessions; custody: HostCustody | SharedProfileRuntime },
   proof: ArmedHostSnapshot): RendererControl {
   assertNativeFailureBoundary(boundary);
-  if (identity.contract !== 1 || !validator('browser.ProfileId')(identity.profile) ||
+  if (identity.contract !== 2 || !validator('browser.ProfileId')(identity.profile) ||
       !validator('browser.InstanceId')(identity.instance) || !validator('browser.Build')(identity.build) ||
       Object.keys(identity).sort().join(',') !== 'build,contract,instance,profile') throw unavailable('browser');
   if (!isHostCustody(protection.custody)) {
@@ -317,10 +317,10 @@ export function createRendererControl(boundary: NativeFailureBoundary, identity:
     if (record.phase !== 'starting' || scope.sessions !== protection.sessions || record.profile !== identity.profile ||
         record.instance !== identity.instance || record.build !== identity.build) throw unavailable('profile');
   }
-  const info = Object.freeze({ contract: 1 as const, profile: identity.profile, instance: identity.instance, build: identity.build });
+  const info = Object.freeze({ contract: 2 as const, profile: identity.profile, instance: identity.instance, build: identity.build });
   const documents = new HostDocuments(boundary), readiness = new PageReadiness(boundary, documents);
   const registrations = new Map<WindowHost, ShellRegistration>();
-  let ownership!: OwnershipHost, recovery!: PageRecovery, health!: RendererHealth, removeReady = () => {};
+  let tabHost!: TabHost, recovery!: PageRecovery, health!: RendererHealth, removeReady = () => {};
   let capabilities!: HostCapabilities;
   let dispatchTools!: HostToolOperation;
   let inspection!: ReturnType<typeof createInspectionTools>, mutation!: ReturnType<typeof createTrustedActionTools>;
@@ -336,11 +336,11 @@ export function createRendererControl(boundary: NativeFailureBoundary, identity:
     const current = () => capabilities.assertAgentAdmission(receipt, frames, guard);
     current(); return current;
   };
-  ownership = createOwnershipHost(boundary, documents, {
+  tabHost = createTabHost(boundary, documents, {
     info: () => info,
     async agent(request, execution, inspectionIdentity) {
       if (request.params.name !== 'browser_screenshot') {
-        const guard = inspection.inspection.guard(execution, execution.action !== undefined);
+        const guard = inspection.inspection.guard(execution);
         guard();
         await prepareCoverage(documents.current(execution.stamp.target), guard);
         guard();
@@ -348,21 +348,15 @@ export function createRendererControl(boundary: NativeFailureBoundary, identity:
       return dispatchTools(request, execution, inspectionIdentity);
     },
     preparePage,
-    async prepareReturn(target, document, guard) {
-      guard();
-      const receipt = documents.current(target);
-      if (receipt !== document) throw staleSnapshot();
-      return prepareCoverage(receipt, guard);
-    },
     async user(request, target, job) {
       await documents.navigateUser(target, request.method === 'user_navigate' ? request.params.url : request.method, job);
     },
     recover: (target, expected, job) => recovery.recover(target, expected, job),
-    leaveAgentMode: (target, document, deadline, job) => readiness.leaveAgentMode(target, document, deadline, job.assertCurrent),
+    endInterception: (target, page, deadline, job) => readiness.endInterception(target, page, deadline, job.assertCurrent),
     invalidate(target) {
       // Document/recipient invalidation fences authority, not the physical
       // debugger channel. Only terminal logical Close tears down producers.
-      if (ownership.authority.wasClosed(target)) { recovery.cancel(target); documents.forget(target, target.page); }
+      if (tabHost.authority.wasClosed(target)) { recovery.cancel(target); documents.forget(target, target.page); }
     },
     shutdown() {
       // Authority is already sealed. Remove real shell observers before native
@@ -372,29 +366,29 @@ export function createRendererControl(boundary: NativeFailureBoundary, identity:
       recovery.closeAll(); documents.closeAll(); health.closeAll(); removeReady();
     },
   }, proof, identity);
-  health = new RendererHealth(documents, readiness, ownership.authority, fault => ownership.healthFailure(fault.target, fault));
-  recovery = new PageRecovery(ownership, documents, health, (transition, receipt, guard) => ownership.recovered(transition, receipt, guard),
+  health = new RendererHealth(documents, readiness, tabHost.authority, fault => tabHost.healthFailure(fault.target, fault));
+  recovery = new PageRecovery(tabHost, documents, health, (transition, receipt, guard) => tabHost.recovered(transition, receipt, guard),
     preparePage);
-  documents.bind(ownership.authority, readiness, fault => health.failed(fault));
-  capabilities = new HostCapabilities(ownership.authority, documents, readiness, protection.sessions,
+  documents.bind(tabHost.authority, readiness, fault => health.failed(fault));
+  capabilities = new HostCapabilities(tabHost.authority, documents, readiness, protection.sessions,
     protection.custody);
-  inspection = createInspectionTools(ownership.authority, documents, readiness);
+  inspection = createInspectionTools(tabHost.authority, documents, readiness);
   mutation = createTrustedActionTools(inspection.inspection);
   dispatchTools = createHostToolOperations({ inspection: inspection.agent, mutation: mutation.agent });
   removeReady = documents.subscribe(event => {
     if (event.kind !== 'ready' || !event.receipt || event.target.page !== event.page ||
-        ownership.authority.wasClosed(event.target) || health.recovering(event.target)) return;
-    try { ownership.documentReady(event.target, event.receipt); }
+        tabHost.authority.wasClosed(event.target) || health.recovering(event.target)) return;
+    try { tabHost.documentReady(event.target, event.receipt); }
     catch (error) {
-      ownership.authority.assertHealthy();
-      // An actual Close, handoff, navigation or presentation event may supersede
+      tabHost.authority.assertHealthy();
+      // An actual close, recovery, navigation or presentation event may supersede
       // readiness synchronously. Expected refusal cannot turn into profile fatal.
-      if (!(error instanceof BrowserFailure)) return ownership.authority.exhausted();
+      if (!(error instanceof BrowserFailure)) return tabHost.authority.exhausted();
     }
   });
-  return Object.freeze({ pageAdmission: false as const, ownership, documents, readiness, health, recovery,
+  return Object.freeze({ pageAdmission: false as const, tabHost, documents, readiness, health, recovery,
     bind(tabs: TabRegistry, host: WindowHost, registration: ShellRegistration) {
-      ownership.bind(tabs, host, registration); documents.bindWindow(host); recovery.bind(tabs);
+      tabHost.bind(tabs, host, registration); documents.bindWindow(host); recovery.bind(tabs);
       registrations.set(host, registration);
       host.onClosed(() => { registrations.delete(host); });
     },

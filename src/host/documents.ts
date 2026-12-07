@@ -103,7 +103,7 @@ export function physicalFrames(page: PageSurface): readonly PhysicalFrame[] {
     return value;
   }));
 }
-/** Canonical main-process producer. bind must receive actual ownership and the
+/** Canonical main-process producer. bind must receive the tab authority and the
  * real preparation adapter before any page can be watched or prepared. */
 export class HostDocuments implements DocumentAuthority {
   private owner?: TabAuthority;
@@ -276,8 +276,8 @@ export class HostDocuments implements DocumentAuthority {
     on('will-redirect', (event: Electron.Event, address: string, _inPlace: boolean, main: boolean) => {
       if (!this.alive(record)) { event.preventDefault(); return; }
       try {
-        const safe = userURL(address), state = this.authority().state(target);
-        if (main && state.controller.kind === 'agent') {
+        const safe = userURL(address);
+        if (main && target.agentNavigation) {
           if (record.ticket?.kind === 'fragment' || ++record.redirects > 20 || (record.startHTTPS && safe.startsWith('http:'))) throw navigationFailed();
           // An HTTP start cannot launder a later HTTPS -> HTTP downgrade.
           if (safe.startsWith('https:')) record.startHTTPS = true;
@@ -330,27 +330,27 @@ export class HostDocuments implements DocumentAuthority {
   }
   private schedule(record: PageRecord): void {
     if (!this.alive(record) || record.fault || !record.current || !record.committed || !record.mainDOM || record.ticket || record.barrier || record.holdReadiness) return;
-    const receipt = record.current, generation = this.authority().state(record.target).generation;
+    const receipt = record.current, life = this.authority().life(record.target);
     const job: Job = { active: true, controller: new AbortController() }; record.barrier = job;
     const deadline = record.barrierDeadline ?? performance.now() + 2000;
     record.barrierDeadline = deadline;
     const guard = () => {
       if (!job.active || job.controller.signal.aborted || record.barrier !== job || performance.now() >= deadline || record.fault)
         throw staleSnapshot();
-      this.authority().expected(record.target, generation); this.assertCurrent(record.target, receipt);
+      this.authority().expected(record.target, life); this.assertCurrent(record.target, receipt);
     };
     void this.preparation!.barrier(receipt, deadline, guard).then(() => {
       if (!job.active || record.barrier !== job) return;
       try { guard(); } catch { job.active = false; if (record.barrier === job) delete record.barrier; return; }
       job.active = false; delete record.barrier;
       record.state!.ready = true; record.state!.availability = 'ready';
-      this.emit(record, 'ready'); // actual ownership adapter performs the checked native policy publication
+      this.emit(record, 'ready'); // the tab host performs the checked native policy publication
     }, error => {
       const current = job.active && record.barrier === job && this.alive(record) && record.current === receipt;
       job.active = false; if (record.barrier === job) delete record.barrier;
       if (error instanceof PresentationSuperseded) return;
       if (current) {
-        try { this.authority().expected(record.target, generation); } catch { return; }
+        try { this.authority().expected(record.target, life); } catch { return; }
         this.failPage(record.target, record.page, 'unavailable', 'readiness_failed');
       }
     }).catch(() => this.boundary.fatal.fail('native_boundary_unavailable'));
@@ -407,7 +407,7 @@ export class HostDocuments implements DocumentAuthority {
     const original = this.current(target); this.assertCurrent(target, original); address = userURL(address);
     if (!record || record.ticket || execution.stamp.document !== original) throw staleSnapshot();
     const preGuard = () => {
-      owner.check(execution.stamp, true); this.assertCurrent(target, original);
+      owner.check(execution.stamp); this.assertCurrent(target, original);
       if (execution.signal.aborted || performance.now() >= execution.deadline || !this.alive(record) || record.ticket) throw staleSnapshot();
     };
     preGuard();

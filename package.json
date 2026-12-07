@@ -30,7 +30,7 @@
     "typescript": "7.0.2"
   },
   "arbolBrowser": {
-    "contract": 1,
+    "contract": 2,
     "profileFormat": 2,
     "runtime": {
       "electron": "45.3.2",

@@ -410,10 +410,10 @@ export interface HostControlPort {
   assertPrepared(): void;
   /** Only actual lifecycle-ready may open operations and show prepared shells. */
   openAdmission(): void;
-  /** Must synchronously invalidate ALL content, grants and admission. */
+  /** Synchronously fence admission and invalidate all pending content. */
   closeAdmission(): void;
   disconnect(attachment: string): void;
-  /** One concurrent all-tab cleanup, including drain/retire and destroyed proof. */
+  /** Join this attachment's stopped work and any unfinished tab opens. */
   settleDisconnect(attachment: string, deadline: number): Promise<void>;
   retireProfileTabs?(deadline: number): Promise<void>;
   retireAll(deadline: number): Promise<void>;
@@ -547,15 +547,15 @@ export function createSharedProfileLifecycle(profile: SharedProfileRuntime, tran
 }
 /** Canonical host-only dynamic boundary: never import Electron through the Node
  * CLI static graph. No provider, profile or native capability is defaulted. */
-export async function prepareOwnershipControl(boundary: import('./bootstrap.js').NativeFailureBoundary,
-  documents: import('../host/authority.js').DocumentAuthority, operations: import('../host/handoff.js').OwnershipOperations,
-  custody: import('./custody.js').HostCustody, deadline: number): Promise<import('../host/handoff.js').OwnershipHost> {
-  const address = new URL('../host/handoff.js', import.meta.url).href;
-  const host = await import(address) as typeof import('../host/handoff.js');
+export async function prepareTabHost(boundary: import('./bootstrap.js').NativeFailureBoundary,
+  documents: import('../host/authority.js').DocumentAuthority, operations: import('../host/tab-host.js').TabHostOperations,
+  custody: import('./custody.js').HostCustody, deadline: number): Promise<import('../host/tab-host.js').TabHost> {
+  const address = new URL('../host/tab-host.js', import.meta.url).href;
+  const host = await import(address) as typeof import('../host/tab-host.js');
   const custodyURL = new URL('./custody.js', import.meta.url).href;
   const proofs = await import(custodyURL) as typeof import('./custody.js');
   const proof = await proofs.prepareArmedHostSnapshot(custody, boundary.native.trust, 'ownership', documents, deadline);
-  return host.createOwnershipHost(boundary, documents, operations, proof, documents);
+  return host.createTabHost(boundary, documents, operations, proof, documents);
 }
 export interface HostLifetimeStartup {
   readonly deadline: number;

@@ -12,8 +12,8 @@ export function settledResult(inspection: SnapshotInspection, execution: ActionE
   const stamp = queue.settledStamp(execution); inspection.authority.assertHealthy();
   inspection.documents.assertCurrent(stamp.target, stamp.document);
   if (!execution.action || result.action !== execution.action || result.tab !== stamp.target.id || result.status !== 'completed' ||
-      result.controlGeneration !== stamp.generation || result.navigation !== stamp.document.navigation ||
+      result.navigation !== stamp.document.navigation ||
       result.pageAvailability !== stamp.document.availability || result.inputReady !== stamp.document.ready ||
       result.openedTabs !== undefined) throw staleSnapshot();
-  inspection.authority.check(stamp, true); return result;
+  inspection.authority.check(stamp); return result;
 }

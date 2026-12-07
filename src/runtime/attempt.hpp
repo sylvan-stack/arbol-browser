@@ -105,12 +105,15 @@ inline bool currentProcess(NSDictionary* p, bool self = false) {
   NSDictionary* now = processRecord([p[@"pid"] intValue]);
   return now && [now isEqual:p];
 }
-inline bool runtime(NSDictionary* p, NSDictionary* attempt) {
+// The default is live successor admission. Only a reader of predecessor evidence opts into the
+// Build 5e shape. The surrounding signature, custody and exact original bindings still apply.
+inline bool runtime(NSDictionary* p, NSDictionary* attempt, bool retained = false) {
   if (p == (id)NSNull.null) return true;
   if (!keys(p,@[@"wire",@"profile",@"profileInstance",@"profilePathHash",@"instance",@"nonce",@"pid",@"processStartId",@"build",@"contract",@"phase",@"agentSocket",@"managementSocket"])) return false;
   uint64_t pid, wire, contract;
   NSString* id = [attempt[@"profile"] lastPathComponent];
-  return uintNumber(p[@"wire"],wire) && wire == 1 && uintNumber(p[@"contract"],contract) && contract == 1 && [p[@"profile"] isEqual:id] &&
+  return uintNumber(p[@"wire"],wire) && wire == 1 && uintNumber(p[@"contract"],contract) &&
+    (contract == 2 || (retained && contract == 1 && [p[@"build"] isEqual:@"5e"])) && [p[@"profile"] isEqual:id] &&
     [p[@"profileInstance"] isEqual:attempt[@"profileInstance"]] && [p[@"profilePathHash"] isEqual:attempt[@"profilePathHash"]] &&
     [p[@"build"] isEqual:attempt[@"build"]] && pattern(p[@"instance"],@"^ins_[A-Za-z0-9_-]{22}$") &&
     pattern(p[@"nonce"],@"^[A-Za-z0-9_-]{43}$") && uintNumber(p[@"pid"],pid) && pid > 1 && pid <= INT_MAX &&
@@ -312,7 +315,7 @@ inline bool record(NSDictionary* p) {
   if (![@[@"pending",@"claimed",@"ready",@"closing",@"cancelled",@"closed"] containsObject:p[@"phase"]] ||
       ![@[@"untransferred",@"transferring",@"retained",@"mutation-started",@"marker-bound",@"admitted"] containsObject:p[@"stage"]]) return false;
   if ((p[@"bootstrap"] != NSNull.null && !process(p[@"bootstrap"])) ||
-      (p[@"engine"] != NSNull.null && !process(p[@"engine"])) || !runtime(p[@"runtime"],p)) return false;
+      (p[@"engine"] != NSNull.null && !process(p[@"engine"])) || !runtime(p[@"runtime"],p,true)) return false;
   if ([p[@"phase"] isEqual:@"pending"] && (p[@"bootstrap"] != NSNull.null || p[@"engine"] != NSNull.null || p[@"runtime"] != NSNull.null || p[@"terminal"] != NSNull.null || ![p[@"stage"] isEqual:@"untransferred"])) return false;
   if (p[@"engine"] != NSNull.null) {
     NSDictionary* a = p[@"bootstrap"], *b = p[@"engine"];
@@ -1214,9 +1217,15 @@ inline bool unchanged(const Location& location) {
     !fstat(location.lock,&lock) && !fstatat(location.directory,"claim.lock",&lockNamed,AT_SYMLINK_NOFOLLOW) &&
     privateFile(lock) && sameFile(lock,lockNamed) && lock.st_dev == location.lockIdentity.st_dev && lock.st_ino == location.lockIdentity.st_ino;
 }
+// A cancelled or closed claim admits nothing, and every settling transition keeps the runtime it
+// found. Such a claim may carry the original Build 5e runtime; a live phase needs contract 2.
+inline bool writable(NSDictionary* claim) {
+  return record(claim) && runtime(claim[@"runtime"],claim,[@[@"cancelled",@"closed"] containsObject:claim[@"phase"]]);
+}
 inline bool replace(const Location& at, const std::string& expected, bool absent, const std::string& next) {
-  if (!unchanged(at) || !record(json(next))) return false;
-  NSString* pathHash = json(next)[@"profilePathHash"];
+  NSDictionary* claim = json(next);
+  if (!unchanged(at) || !writable(claim)) return false;
+  NSString* pathHash = claim[@"profilePathHash"];
   if (at.path.substr(at.path.rfind('/')+1) != std::string([pathHash UTF8String]).substr(0,32)) return false;
   bool missing; std::string actual;
   if (!readAt(at.directory,"claim.json",actual,missing) || missing != absent || (!absent && actual != expected)) return false;
@@ -1245,7 +1254,7 @@ inline bool sameRuntimeBinding(id old, id next) {
   return b >= a;
 }
 inline bool transition(NSDictionary* old, NSDictionary* next, Role role) {
-  if (!record(next) || (old && !record(old))) return false; double now = arbol_boundary::clockMs();
+  if (!writable(next) || (old && !record(old))) return false; double now = arbol_boundary::clockMs();
   NSString* phase = next[@"phase"];
   if (!old || ![old[@"request"] isEqual:next[@"request"]]) {
     bool unused = old && [old[@"phase"] isEqual:@"cancelled"] && [old[@"stage"] isEqual:@"untransferred"] &&
