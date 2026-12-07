@@ -323,7 +323,7 @@ export function createWindowHost(sessions: ProfileSessions, boundary: NativeFail
           return completion;
         },
       });
-      // Keep Electron's actual modal only for the selected foreground user page.
+      // Keep Electron's actual modal only for the tab in front of the focused window.
       // The capability provider can install stricter document checks around this listener.
       const contents = view.webContents, emitter = contents as unknown as EventEmitter;
       const chromeChanged = () => { if (!closing && !retired) for (const changed of chromeObservers) changed(); };

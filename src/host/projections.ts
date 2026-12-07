@@ -1,7 +1,8 @@
 import type { Contract } from '../contracts/generated.js';
 import { validator } from '../contracts/schema.js';
 import { unavailable } from '../contracts/errors.js';
-import { assertTabRegistry, type TabRegistry, type TabState } from './tabs.js';
+import { publicPageContext } from '../content/sensitive.js';
+import { assertTabRegistry, type TabRegistry, type TabState, type TabTarget } from './tabs.js';
 
 /** A label is display text on one line. Format characters go first, then every run of spaces,
  * line breaks and Unicode separators becomes one space, so that a label can neither break
@@ -11,40 +12,25 @@ export function clientLabel(value: string): string {
   return [...plain].slice(0, 80).join('').trim() || 'Agent';
 }
 /** Shell receives host facts, not private native handles or arbitrary record properties. */
-export function projectShellTab(value: TabState, connected: (client: string) => boolean): TabState {
-  const controller = value.controller.kind === 'user' ? { kind: 'user' as const } :
-    { kind: 'agent' as const, client: value.controller.client, label: clientLabel(value.controller.label) };
-  const result: TabState = { tab: value.tab, controller, generation: value.generation,
-    handoff: value.handoff, visibleTo: [...value.visibleTo].filter(connected), inputReady: value.inputReady,
-    observationSuspended: controller.kind === 'user', pageAvailability: value.pageAvailability,
-    ...(value.navigation ? { navigation: value.navigation } : {}) };
+export function projectShellTab(value: TabState): TabState {
+  const result: TabState = { tab: value.tab, inputReady: value.inputReady, pageAvailability: value.pageAvailability,
+    ...(value.navigation !== undefined ? { navigation: value.navigation } : {}) };
   if (!validator('browser.ShellTab')(result)) throw unavailable('browser');
   return Object.freeze(result);
 }
-/** Recipient comes from the authenticated host connection, never request parameters.
- * Recompute at final delivery. Optional page metadata stays absent until the later
- * classified-content provider can prove BRW-3 redaction; raw getURL/getTitle is unsafe. */
-export function projectAgentTabs(tabs: TabRegistry, recipient: string, connected: (client: string) => boolean): Contract<'browser.TabsResult'> {
+/** The same public metadata for every connection. A failed tab stays listed even after its
+ * contents have been destroyed; in that case there is no live address or title to read. */
+export function projectAgentTab(tabs: TabRegistry, target: TabTarget): Contract<'browser.Tab'> {
   assertTabRegistry(tabs);
-  if (!connected(recipient)) throw unavailable('browser');
-  const result: Contract<'browser.TabsResult'> = { tabs: [] };
-  for (const target of tabs.all()) {
-    const value = tabs.state(target);
-    if (!value.visibleTo.includes(recipient)) continue;
-    if (value.controller.kind === 'user') {
-      const privateTab: Contract<'browser.PrivateTab'> = { tab: target.id, controller: 'user',
-        controlGeneration: value.generation, observationSuspended: true, inputReady: false,
-        pageAvailability: value.pageAvailability };
-      result.tabs.push(privateTab);
-    } else {
-      const observed: Contract<'browser.ObservedTab'> = { tab: target.id, controller: 'agent',
-        controlGeneration: value.generation, observationSuspended: false,
-        inputReady: value.handoff === 'idle' && value.pageAvailability === 'ready' && value.inputReady,
-        pageAvailability: value.pageAvailability, ownsControl: value.controller.client === recipient,
-        controllerLabel: clientLabel(value.controller.label) };
-      result.tabs.push(observed);
-    }
-  }
-  if (!connected(recipient) || !validator('browser.TabsResult')(result)) throw unavailable('browser');
+  const state = projectShellTab(tabs.state(target)), page = target.page;
+  const contents = !page.retirement() && page.view.webContents;
+  const context = contents && !contents.isDestroyed() ? publicPageContext(contents.getURL(), contents.getTitle()) : { url: '', title: '' };
+  return { ...state, ...context };
+}
+/** The caller authenticates the connection to this profile, including at final byte commitment. */
+export function projectAgentTabs(tabs: TabRegistry): Contract<'browser.TabsResult'> {
+  assertTabRegistry(tabs);
+  const result = { tabs: tabs.all().map(target => projectAgentTab(tabs, target)) };
+  if (!validator('browser.TabsResult')(result)) throw unavailable('browser');
   return result;
 }

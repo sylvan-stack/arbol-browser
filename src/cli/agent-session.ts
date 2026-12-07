@@ -202,12 +202,12 @@ export function runAgentSession(options: AgentSessionOptions): Promise<ExitCode>
     const attached = await options.attach({ profile, label, deadline, signal: abort.signal });
     if (finished) { attached.close(); return; }
     client = attached;
-    if (performance.now() >= deadline || attached.hello.contract !== 1 || !attached.hello.attachment || attached.hello.profile !== profile ||
+    if (performance.now() >= deadline || attached.hello.contract !== 2 || !attached.hello.attachment || attached.hello.profile !== profile ||
         !validator('browser.Build')(attached.hello.build)) { finish(unavailable('browser')); return; }
     client.signal.addEventListener('abort', disconnected, { once: true });
     if (client.signal.aborted) { disconnected(); return; }
     clearTimeout(initialTimer);
-    ready = emit({ event: 'ready', contract: 1, profile, build: attached.hello.build });
+    ready = emit({ event: 'ready', contract: attached.hello.contract, profile, build: attached.hello.build });
   }).catch(error => finish(isMalformedAgentReply(error) ? malformedReply() : publicFailure(error)));
   return result;
 }

@@ -4,7 +4,6 @@ import { performance } from 'node:perf_hooks';
 import { assertNativeFailureBoundary, type NativeFailureBoundary } from '../runtime/bootstrap.js';
 import { unavailable } from '../contracts/errors.js';
 import { bindingKey } from '../native/retirement.js';
-import type { DocumentReceipt } from './authority.js';
 import type { HostDocuments, HostDocument, DocumentPreparation, PhysicalFrame } from './documents.js';
 import { PresentationSuperseded, presentationCategory, physicalFrames } from './documents.js';
 import { staleSnapshot } from './authority.js';
@@ -105,6 +104,9 @@ interface ChildSession {
   readonly targetId: string; readonly parent: string | undefined;
   readonly contexts: Map<string, DefaultContext>; readonly worlds: Map<string, ContentWorld>; detached: boolean; prepared?: Promise<void>; debuggerOwner?: DebuggerOwner;
   chooserReady?: Promise<void>;
+  // Undefined means no drag command has ever been issued to this session.
+  drags?: 'unknown' | 'enabled' | 'disabled';
+  dragWork?: Promise<void>;
 }
 interface FrameRoute { readonly id: string; readonly loader: string; readonly parent: string | undefined }
 interface FrameGraph {
@@ -132,8 +134,6 @@ interface Channel {
   closing?: true;
   proof?: Promise<void>;
   challenge?: FrameChallenge;
-  interception: 'unknown' | 'enabled' | 'disabled';
-  interceptionInFlight?: object;
   epoch: number;
   unknownActivity: boolean;
   sessions: Map<string, ChildSession>;
@@ -215,7 +215,7 @@ export class PageReadiness implements DocumentPreparation {
     if (page.retirement()) throw staleSnapshot();
     const contents = page.view.webContents, debugger_ = contents.debugger;
     if (contents.isDestroyed() || debugger_.isAttached()) throw unavailable('browser');
-    const channel: Channel = { page, contents, debugger: debugger_, identity: Object.freeze({}), active: true, detached: false, graphEpoch: 0, root: { targetId: '', parent: undefined, contexts: new Map(), worlds: new Map(), detached: false }, interception: 'unknown', epoch: 0, unknownActivity: false, sessions: new Map(), observers: new Set(), resources: new Set(), animations: new Set(), actionObservers: new Set() };
+    const channel: Channel = { page, contents, debugger: debugger_, identity: Object.freeze({}), active: true, detached: false, graphEpoch: 0, root: { targetId: '', parent: undefined, contexts: new Map(), worlds: new Map(), detached: false }, epoch: 0, unknownActivity: false, sessions: new Map(), observers: new Set(), resources: new Set(), animations: new Set(), actionObservers: new Set() };
     this.channels.set(page, channel);
     debugger_.on('message', (_event, method, params, sessionId) => {
       if (!channel.active || this.channels.get(page) !== channel) return;
@@ -320,23 +320,20 @@ export class PageReadiness implements DocumentPreparation {
     const channel = this.owned(page);
     const check = () => { this.synchronous(assertCurrent); this.assertChannel(channel); };
     check(); if (session !== undefined && !channel.sessions.has(session)) throw staleSnapshot();
-    if (channel.interceptionInFlight) throw staleSnapshot();
-    const intercept = method === 'Input.setInterceptDrags', token = Object.freeze({});
-    const enabled = (params as { enabled?: unknown } | undefined)?.enabled;
-    if (intercept) {
-      if (typeof enabled !== 'boolean') throw staleSnapshot();
-      // The engine may apply this before a stale/failed reply. Never retain a
-      // prior disabled acknowledgement across an ambiguous opposite effect.
-      channel.interception = 'unknown'; channel.interceptionInFlight = token;
+    if (method !== 'Input.setInterceptDrags') {
+      const result: unknown = await channel.debugger.sendCommand(method, params, session); check(); return result;
     }
+    const state = this.state(channel, session), enabled = (params as { enabled?: unknown } | undefined)?.enabled;
+    if (typeof enabled !== 'boolean' || state.dragWork) throw staleSnapshot();
+    // Retain uncertainty on the exact attachment even if the document changes before the reply.
+    state.drags = 'unknown';
+    let finish!: () => void;
+    state.dragWork = new Promise<void>(resolve => { finish = resolve; });
     try {
       check(); const result: unknown = await channel.debugger.sendCommand(method, params, session); check();
-      if (intercept) {
-        if (channel.interceptionInFlight !== token) throw staleSnapshot(); emptyAck(result);
-        channel.interception = enabled ? 'enabled' : 'disabled';
-      }
-      return result;
-    } finally { if (channel.interceptionInFlight === token) delete channel.interceptionInFlight; }
+      if (this.state(channel, session) !== state) throw staleSnapshot();
+      emptyAck(result); state.drags = enabled ? 'enabled' : 'disabled'; return result;
+    } finally { delete state.dragWork; finish(); }
   }
   private readonly inspectionFrames = new WeakMap<InspectionFrame, FrameSeal>();
   private state(channel: Channel, session: string | undefined): ChildSession {
@@ -636,7 +633,7 @@ export class PageReadiness implements DocumentPreparation {
       });
     } finally {
       delete channel.challenge;
-      // Cleanup owns the actual attachment after read timeout, Take, navigation
+      // Cleanup owns the actual attachment after read timeout, navigation
       // or cancellation. Neither its lock nor its disable follows target.page.
       const cleaned = await Promise.allSettled(activated.map(([session, state, owner]) => this.disableDebugger(channel, session, state, owner)));
       if (channel.proof === token) delete channel.proof; finish();
@@ -922,7 +919,7 @@ export class PageReadiness implements DocumentPreparation {
           before.blocked !== after.blocked || after.retired) return this.boundary.fatal.fail('native_boundary_unavailable');
     }
     emptyAck(await this.command(page, guard, 'Emulation.setFocusEmulationEnabled', { enabled: true }));
-    if (channel.interception === 'unknown')
+    if (channel.root.drags === undefined)
       await this.command(page, guard, 'Input.setInterceptDrags', { enabled: false });
     guard(); await this.ping(receipt, guard); guard();
     // A separate isolated world cannot use a website-replaced RAF/readiness
@@ -960,17 +957,27 @@ export class PageReadiness implements DocumentPreparation {
       }
     });
   }
-  async leaveAgentMode(target: TabTarget, document: DocumentReceipt, deadline: number, assertCurrent: () => void): Promise<void> {
-    await this.deadline(deadline, assertCurrent, async check => {
-      this.documents.assertCurrent(target, document);
-      const receipt = document as HostDocument, channel = this.owned(receipt.page);
-      const guard = () => { check(); this.documents.assertCurrent(target, receipt); this.assertChannel(channel);
-        if (receipt.channel !== channel.identity) throw staleSnapshot(); };
-      guard();
-      // disabled is retained only after a real acknowledgement on this channel.
-      if (channel.interception !== 'disabled') await this.command(receipt.page, guard, 'Input.setInterceptDrags', { enabled: false });
-      guard();
-    });
+  async endInterception(target: TabTarget, page: PageSurface, deadline: number, assertCurrent: () => void): Promise<void> {
+    const channel = this.channels.get(page);
+    if (!channel) return; // No debugger ever issued an interception command to this page.
+    try {
+      await this.deadline(deadline, assertCurrent, async check => {
+        for (const [session, state] of this.sessionGraph(channel)) {
+          if (state.drags === undefined || state.drags === 'disabled') continue;
+          if (state.dragWork) await state.dragWork;
+          // A real detach discharges only that attachment. Never disable a replacement by ID.
+          if (this.originalDebugger(channel, session, state) === 'detached') continue;
+          const guard = () => { check(); if (this.state(channel, session) !== state) throw staleSnapshot(); };
+          try { await this.command(page, guard, 'Input.setInterceptDrags', { enabled: false }, session); }
+          catch (error) { if (this.originalDebugger(channel, session, state) !== 'detached') throw error; }
+        }
+      });
+    } catch {
+      // Navigation can invalidate the action's document without changing its physical debugger.
+      // Missing the disable acknowledgement must not leave this live page open to ordinary input.
+      if (target.page === page && !page.retirement() && !channel.detached && !channel.closing)
+        this.documents.failPage(target, page, 'unavailable', 'drag_interception_unsettled');
+    }
   }
   close(page: PageSurface): void {
     const channel = this.channels.get(page); if (!channel || !channel.active) return;

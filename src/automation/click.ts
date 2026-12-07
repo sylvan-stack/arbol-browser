@@ -19,7 +19,7 @@ export async function clickTrusted(inspection: SnapshotInspection, execution: Ac
     const release = await observation.mouse('mouseReleased', point);
     await observation.settleClick(press, release); target.guard();
     return { tab: execution.stamp.target.id, action: execution.action!, status: 'completed',
-      controlGeneration: execution.stamp.generation, navigation: execution.stamp.document.navigation,
+      navigation: execution.stamp.document.navigation,
       pageAvailability: target.frame.receipt.availability, inputReady: target.frame.receipt.ready };
   } finally { await observation.close(); }
 }

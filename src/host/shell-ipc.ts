@@ -9,19 +9,17 @@ import type { PlatformPort } from '../runtime/platform.js';
 import { createProfileNavigation, readSubscriptionHome, rememberSubscriptionHome, type ProfileNavigation } from './profile-navigation.js';
 import { bindProfilePresentation } from './presentation.js';
 import { assertWindowHost, selectWindowProfile, shellURL, type WindowHost } from './windows.js';
-import { assertTabRegistry, refused, userURL, type TabRegistry, type TabTarget } from './tabs.js';
+import { assertTabRegistry, refused, userURL, type TabRegistry, type TabState, type TabTarget } from './tabs.js';
 
 type Request = Contract<'browser.ShellRequest'>;
 type Event = Contract<'browser.ShellEvent'>;
 type Result = Contract<'browser.ShellSuccess'> | Contract<'browser.ShellFailure'>;
-type State = Contract<'browser.ShellTab'>;
-/** Required authoritative ABR-10/11 services, never renderer claims or a default stub.
- * execute owns atomic native/generation/settlement semantics, including reply fencing. */
+/** Only the tab host can report a recovery or stop in progress, navigate a page, or recover it. */
 export interface ShellAuthority {
   assertReady(): void;
   assertOperational(): void;
-  attachments(): readonly Contract<'browser.ClientIdentity'>[];
-  execute(request: Request, target: TabTarget): Promise<{ state: State; settledAction?: Contract<'browser.SettledAction'> }>;
+  inTransition(target: TabTarget): boolean;
+  execute(request: Request, target: TabTarget): Promise<{ state: TabState }>;
   subscribe(changed: () => void): () => void;
   exhausted(): never;
 }
@@ -71,10 +69,16 @@ const nativePresentations = new WeakMap<WindowHost['window'], NativePresentation
 let installed = false;
 const requestShape = validator('browser.ShellRequest'), eventShape = validator('browser.ShellEvent');
 const successShape = validator('browser.ShellSuccess'), failureShape = validator('browser.ShellFailure');
+/** A shell request names a tab the window showed; a missing tab or stale page calls for a fresh state. */
+function shellError(error: unknown): Contract<'browser.BrowserError'> {
+  const { detail } = publicFailure(error);
+  return detail.code === 'tab_not_found' || detail.code === 'stale_snapshot' ? refused('state_changed').detail : detail;
+}
 function tabChrome(target: TabTarget): NonNullable<Event['tabChrome']>[number] {
-  const contents = target.page.view.webContents;
   const empty = { title: '', back: false, forward: false };
-  if (target.page.retirement() || contents.isDestroyed() || contents.isCrashed()) return empty;
+  if (target.page.retirement()) return empty;
+  const contents = target.page.view.webContents;
+  if (contents.isDestroyed() || contents.isCrashed()) return empty;
   const title = contents.getTitle(), address = contents.getURL();
   const displayTitle = title && title !== address && title !== 'about:blank' ? title : URL.parse(address)?.hostname ?? '';
   return {
@@ -136,7 +140,7 @@ function installTransport() {
       return state;
     } catch (error) {
       if (authenticated(event) !== current) throw unavailable('browser');
-      return { error: publicFailure(error).detail.message };
+      return { error: shellError(error).message };
     }
   });
   installed = true;
@@ -176,15 +180,14 @@ export function registerShellIPC(host: WindowHost, tabs: TabRegistry, authority:
     if (disposed || revision >= Number.MAX_SAFE_INTEGER) return authority.exhausted();
     const selected = tabs.selected(host);
     const targets = tabs.all().filter(target => target.page.window === host);
-    // Send real selection first and keep the owner-only chrome aligned with that same order.
+    // Send the tab in front first, and keep titles and history aligned with that order.
     const ordered = selected && targets.includes(selected) ? [selected, ...targets.filter(target => target !== selected)] : targets;
     const value: Event = { ui: 1, event: 'state', revision: ++revision,
       tabs: ordered.map(target => structuredClone(tabs.state(target))),
       tabChrome: ordered.map(tabChrome),
       ...(nativePresentation ? { profileTabs: [...nativePresentation.profiles.values()]
         .flatMap(member => member.ready() ? [{ id: member.id, instance: member.instance, tabs: member.sidebarTabs() }] : []) } : {}),
-      ...(profiles && runtimeReady() ? { profileNavigationReady: true as const } : {}),
-      attachments: authority.attachments().map(entry => ({ id: entry.id, label: entry.label })) };
+      ...(profiles && runtimeReady() ? { profileNavigationReady: true as const } : {}) };
     if (!eventShape(value)) throw unavailable('browser');
     return value;
   };
@@ -222,7 +225,7 @@ export function registerShellIPC(host: WindowHost, tabs: TabRegistry, authority:
       publish: () => registration.publish(),
       canYield: ownerSwitch =>
         !host.window.isDestroyed() && host.window.isEnabled() && (ownerSwitch || !host.window.isFocused()) &&
-        tabs.all().filter(target => target.page.window === host).every(target => tabs.state(target).handoff === 'idle'),
+        !tabs.all().some(target => target.page.window === host && authority.inTransition(target)),
       openHome() {
         if (!installedProfile || openingHome || tabs.all().length !== 0) return;
         openingHome = readSubscriptionHome(installedProfile).then(async home => {
@@ -270,7 +273,7 @@ export function registerShellIPC(host: WindowHost, tabs: TabRegistry, authority:
       if (ids.has(request.id) || ids.size >= 65536) throw refused('request_refused', 'Reopen the browser window to establish a fresh shell connection.');
       ids.add(request.id);
       try {
-        let state: State | null = null, settledAction: Contract<'browser.SettledAction'> | undefined;
+        let state: TabState | null = null;
         if (request.method === 'new_tab') {
           const target = await tabs.openUser(host, userURL(request.params.url ?? 'about:blank'));
           state = tabs.state(target);
@@ -282,33 +285,30 @@ export function registerShellIPC(host: WindowHost, tabs: TabRegistry, authority:
             host.window.close();
           });
           else await tabs.closeWindow(host);
+        } else if (request.method === 'close_tab') {
+          // The person closes any tab of this window at once, in front or not.
+          await tabs.close(request.params.tab, host);
         } else {
-          const target = tabs.get(request.params.tab);
-          if (target.page.window !== host) throw refused('tab_not_found');
-          const before = tabs.state(target);
-          // Take coalescing belongs to the authority, which can identify its exact running transition.
-          if (before.generation !== request.params.controlGeneration && request.method !== 'take') throw refused('state_changed');
-          if (request.method === 'close_tab') await tabs.closeUser(host, target.id, before.generation);
-          else {
-            if (tabs.selected(host) !== target) throw refused('request_refused');
-            if (['share', 'return', 'user_navigate', 'back', 'forward', 'reload', 'recover'].includes(request.method) &&
-                (before.controller.kind !== 'user' || before.handoff !== 'idle')) throw refused('request_refused', 'Take control before using this action.');
-            const recipient = 'client' in request.params ? request.params.client : undefined;
-            if (recipient && !authority.attachments().some(entry => entry.id === recipient)) throw refused('request_refused');
-            if (request.method === 'user_navigate') userURL(request.params.url);
-            const result = await authority.execute(request, target);
-            state = result.state; settledAction = result.settledAction;
-            if (state.tab !== target.id || tabs.state(target).generation !== state.generation) throw refused('state_changed');
-          }
+          // Back, Forward, Reload, the address and Recover page act on the tab in front, whoever uses it.
+          const target = tabs.get(request.params.tab), page = target.page;
+          if (page.window !== host || tabs.selected(host) !== target) throw refused('state_changed');
+          const ready = tabs.state(target).pageAvailability === 'ready';
+          if (request.method === 'recover' ? ready : !ready) throw refused('state_changed');
+          if ((request.method === 'back' || request.method === 'forward') && !tabChrome(target)[request.method])
+            throw refused('state_changed');
+          if (request.method === 'user_navigate') userURL(request.params.url);
+          const result = await authority.execute(request, target);
+          state = tabs.state(target); // May have closed or changed while the native operation ran.
+          if (tabs.selected(host) !== target || (request.method !== 'recover' && target.page !== page) ||
+              result.state.tab !== state.tab || result.state.navigation !== state.navigation) throw refused('state_changed');
         }
-        const reply: Contract<'browser.ShellSuccess'> = { ui: 1, id: request.id, ok: true, state,
-          ...(settledAction ? { settledAction } : {}) };
+        const reply: Contract<'browser.ShellSuccess'> = { ui: 1, id: request.id, ok: true, state };
         if (!successShape(reply)) throw unavailable('browser');
         if (request.method !== 'close_window') { host.assertHealthy(); authority.assertReady(); registration.publish(); }
         return reply;
       } catch (error) {
         host.assertHealthy(); authority.assertReady();
-        const reply: Contract<'browser.ShellFailure'> = { ui: 1, id: request.id, ok: false, error: publicFailure(error).detail };
+        const reply: Contract<'browser.ShellFailure'> = { ui: 1, id: request.id, ok: false, error: shellError(error) };
         if (!failureShape(reply)) throw unavailable('browser'); return reply;
       }
     },

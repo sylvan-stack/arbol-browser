@@ -357,7 +357,7 @@ async function constructTrustedShell(modules: ShellModules, boundary: NativeFail
     assertAdmission() { boundary.fatal.assertHealthy(); boundary.native.assertIntegrity(); authority.assertReady(); lifecycle.assertAdmission(); },
     connected: client => lifecycle.connected(client),
     register: (target, initial) => lifecycle.register(target, initial),
-    state: target => modules.projections.projectShellTab(lifecycle.state(target), client => lifecycle.connected(client)),
+    state: target => modules.projections.projectShellTab(lifecycle.state(target)),
     invalidate: target => lifecycle.invalidate(target), removed: target => lifecycle.removed(target),
     prepare: (target, url) => boundary.native.guard(() => lifecycle.prepare(target, url)),
     changed: () => lifecycle.changed(), exhausted: () => lifecycle.exhausted(),
@@ -366,7 +366,7 @@ async function constructTrustedShell(modules: ShellModules, boundary: NativeFail
   const guardedAuthority: ShellAuthority = {
     assertReady() { boundary.fatal.assertHealthy(); boundary.native.assertIntegrity(); authority.assertReady(); },
     assertOperational() { guardedLifecycle.assertAdmission(); authority.assertOperational(); },
-    attachments: () => authority.attachments().map(client => ({ id: client.id, label: modules.projections.clientLabel(client.label) })),
+    inTransition: target => authority.inTransition(target),
     execute: (request, target) => boundary.native.guard(() => authority.execute(request, target)),
     subscribe: changed => authority.subscribe(changed), exhausted: () => authority.exhausted(),
   };
@@ -379,10 +379,15 @@ async function constructTrustedShell(modules: ShellModules, boundary: NativeFail
     host = modules.windows.createWindowHost(sessions, boundary, onClose, proof, existingHost);
     const registration = modules.ipc.registerShellIPC(host, tabs, guardedAuthority, source);
     // Return the actual registered hidden resources before any asynchronous
-    // loading. Assembly must bind ownership/window closure first, then await
+    // loading. Bind the tab host and window closure first, then await
     // registration.load and genuine lifecycle.ready before showing the shell.
     return Object.freeze({ pageAdmission: false as const, host, tabs, registration,
-      agentTabs: (recipient: string) => modules.projections.projectAgentTabs(tabs, recipient, client => lifecycle.connected(client)) });
+      agentTabs(recipient: string) {
+        if (!lifecycle.connected(recipient)) throw unavailable('browser');
+        const result = modules.projections.projectAgentTabs(tabs);
+        if (!lifecycle.connected(recipient)) throw unavailable('browser');
+        return result;
+      } });
   } catch (error) {
     if (!existingHost) return boundary.fatal.fail('native_boundary_unavailable');
     if (host) await host.close();
@@ -406,7 +411,7 @@ export async function prepareRendererControl(boundary: NativeFailureBoundary, pr
   const moduleURL = new URL('../host/recovery.js', import.meta.url).href;
   const control = await import(moduleURL) as typeof import('../host/recovery.js');
   assertNativeFailureBoundary(boundary);
-  const identity = Object.freeze({ contract: 1 as const,
+  const identity = Object.freeze({ contract: 2 as const,
     profile: prepared.instance.record.profile, instance: prepared.instance.record.instance, build: prepared.instance.record.build });
   const proof = await prepareStartupConstructionSnapshot(prepared.custody, boundary.native.trust, 'ownership', identity, deadline);
   return control.createRendererControl(boundary, identity, { sessions, custody: prepared.custody }, proof);
@@ -422,7 +427,7 @@ export async function prepareSharedRendererControl(boundary: NativeFailureBounda
   const control = await import(moduleURL) as typeof import('../host/recovery.js');
   assertNativeFailureBoundary(boundary);
   if (runtime.instance.record !== record) throw unavailable('profile');
-  const identity = Object.freeze({ contract: 1 as const, profile: record.profile, instance: record.instance, build: record.build });
+  const identity = Object.freeze({ contract: 2 as const, profile: record.profile, instance: record.instance, build: record.build });
   const proof = await prepareSharedProfileConstruction(runtime, boundary.native.trust, 'ownership', identity, deadline);
   return control.createRendererControl(boundary, identity, { sessions: runtime.sessions, custody: runtime }, proof);
 }

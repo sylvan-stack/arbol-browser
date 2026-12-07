@@ -125,7 +125,7 @@ async function inspectBundle(bundle, audit, review, admission) {
   if (p.purpose !== 'isolated-qualification' || p.format !== 1 || p.reviewDigest !== accepted.digest ||
       p.metadataDigest !== metadata.sha256 || p.compatibilityDigest !== compatibility.sha256 ||
       p.sourceDigest !== m.sourceDigest || p.productDigest !== m.host?.productDigest ||
-      p.build !== m.component?.build || m.component?.name !== 'arbol-browser' || m.component?.contract !== 1 ||
+      p.build !== m.component?.build || m.component?.name !== 'arbol-browser' ||
       !equal(m.runtime, hostRuntime) || !equal(c.runtime, hostRuntime) ||
       c.publisherTeam !== publisher.team || c.bundleIdentifier !== publisher.bundleIdentifier ||
       !equal(c.compatibleReaderKeys, p.readableReaderKeys) || !equal(c.readableDataEpochs, p.readableDataEpochs) ||
@@ -140,7 +140,7 @@ async function inspectBundle(bundle, audit, review, admission) {
     Object.fromEntries(Object.entries(payloadFiles).map(([path, sha]) => [`${resources}/browser/${path}`, sha])))) fail();
   let launcherIdentifier;
   if (audit.kind === 'signed-current-host') {
-    if (m.component.profileFormat !== 2 || p.productDigest !== compiled.record.productDigest ||
+    if (m.component.contract !== 2 || m.component.profileFormat !== 2 || p.productDigest !== compiled.record.productDigest ||
         !equal(audit.productSources, compiled.productSources) || !equal(audit.productOutputs, compiled.productOutputs) ||
         !equal(audit.compilerInputs, compiled.record.compilerInputs) || audit.productDigest !== p.productDigest ||
         audit.sourceDigest !== m.sourceDigest || !equal(audit.sourceIdentity, m.sourceIdentity) ||
@@ -155,7 +155,7 @@ async function inspectBundle(bundle, audit, review, admission) {
     launcherIdentifier = currentLauncher;
   } else if (audit.kind === 'signed-historical-isolated-predecessor') {
     const pinned = profileMigrationPredecessor;
-    if (m.component.profileFormat !== 1 || p.build !== pinned.build || p.productDigest !== pinned.productDigest ||
+    if (m.component.contract !== 1 || m.component.profileFormat !== 1 || p.build !== pinned.build || p.productDigest !== pinned.productDigest ||
         m.sourceDigest !== pinned.sourceDigest || m.sourceIdentity?.commit !== pinned.source ||
         !equal(audit.original, pinned) || !digest(audit.originalReceiptSha256) || !equal(audit.fixture, fixture) ||
         audit.adapterProductDigest !== compiled.record.productDigest ||

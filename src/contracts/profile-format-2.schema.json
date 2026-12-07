@@ -11,7 +11,7 @@
           "const": 2
         },
         "id": {
-          "$ref": "urn:arbol-browser:contract:1#/$defs/ProfileId"
+          "$ref": "urn:arbol-browser:contract:2#/$defs/ProfileId"
         },
         "instance": {
           "type": "string",
@@ -45,7 +45,7 @@
           "const": 2
         },
         "id": {
-          "$ref": "urn:arbol-browser:contract:1#/$defs/ProfileId"
+          "$ref": "urn:arbol-browser:contract:2#/$defs/ProfileId"
         },
         "instance": {
           "type": "string",
@@ -112,7 +112,7 @@
       "type": "object",
       "properties": {
         "profile": {
-          "$ref": "urn:arbol-browser:contract:1#/$defs/ProfileId"
+          "$ref": "urn:arbol-browser:contract:2#/$defs/ProfileId"
         },
         "dataRemoved": {
           "const": true
@@ -144,7 +144,7 @@
           "maximum": 9007199254740991
         },
         "lastWriterBuild": {
-          "$ref": "urn:arbol-browser:contract:1#/$defs/Build"
+          "$ref": "urn:arbol-browser:contract:2#/$defs/Build"
         },
         "lastWriterChromium": {
           "type": "string",
@@ -186,10 +186,10 @@
           "maxLength": 40
         },
         "build": {
-          "$ref": "urn:arbol-browser:contract:1#/$defs/Build"
+          "$ref": "urn:arbol-browser:contract:2#/$defs/Build"
         },
         "contract": {
-          "const": 1
+          "const": 2
         },
         "profileFormat": {
           "const": 2

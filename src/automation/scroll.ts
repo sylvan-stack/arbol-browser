@@ -43,7 +43,7 @@ export async function scrollTrusted(inspection: SnapshotInspection, execution: A
     const gesture = await observation.scroll(point, input.deltaX, input.deltaY);
     await observation.settleScroll(gesture); target.guard();
     return { tab: execution.stamp.target.id, action: execution.action!, status: 'completed',
-      controlGeneration: execution.stamp.generation, navigation: execution.stamp.document.navigation,
+      navigation: execution.stamp.document.navigation,
       pageAvailability: target.frame.receipt.availability, inputReady: target.frame.receipt.ready };
   } finally { await observation.close(); }
 }

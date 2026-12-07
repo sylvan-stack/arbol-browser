@@ -9,7 +9,6 @@ import { boundedTree, linkedTree, type FrameTreePart, type AXNode, type Snapshot
 import { InspectionCache } from './cache.js';
 import { revalidateOriginal, type OriginalNode } from './references.js';
 import { classifiedRefusal, type SensitiveFields } from './sensitive.js';
-import { publicURL } from './url.js';
 
 export interface FrameTreeRead {
   readonly frame: InspectionFrame;
@@ -28,9 +27,8 @@ export async function readAccessibility(readiness: PageReadiness, frame: Inspect
   return Object.freeze({ frame, nodes: value.nodes, unavailable });
 }
 
-/** Actual source contribution: the enclosing OwnershipHost supplies both the
- * authentic queue execution and reserveSnapshot identity. This service never
- * mints/delivers its own snapshot authority or opens default page admission. */
+/** The tab host supplies both the authentic queue execution and reserved snapshot
+ * identity. Inspection cannot activate references or open default page admission. */
 export class SnapshotInspection {
   readonly cache: InspectionCache;
   constructor(readonly authority: TabAuthority, readonly documents: HostDocuments,
@@ -39,24 +37,24 @@ export class SnapshotInspection {
         fields.readiness !== readiness) throw staleSnapshot();
     this.cache = new InspectionCache(authority);
   }
-  guard(execution: ActionExecution, mutation = false): () => void {
+  guard(execution: ActionExecution): () => void {
     return () => {
       if (owningQueue(execution).authority !== this.authority) throw staleSnapshot();
-      this.authority.check(execution.stamp, mutation);
+      this.authority.check(execution.stamp);
       if (execution.signal.aborted || performance.now() >= execution.deadline) throw staleSnapshot();
       this.documents.assertCurrent(execution.stamp.target, execution.stamp.document);
     };
   }
   async resolve(snapshot: string, ref: string, execution: ActionExecution, editing = false): Promise<OriginalNode> {
-    const mutation = execution.action !== undefined, guard = this.guard(execution, mutation);
-    guard(); const original = this.cache.get(snapshot, ref, execution.stamp, mutation);
-    // Target preparation is a read. Under a mutation execution it must not
-    // allocate an issued-input slot/continuation or change dispatch outcome.
-    const current = await revalidateOriginal(original, (node, check) => this.fields.original(node, check), guard, editing);
-    guard();
+    const mutation = execution.action !== undefined, guard = this.guard(execution);
+    guard(); const original = this.cache.get(snapshot, ref, execution.stamp);
     // Child inspection is useful independently of input. The original action
     // producer still proves only root hit/focus routes and its own action world.
-    if (mutation && (current.frame.physical !== current.frame.receipt.frame || current.frame.session !== undefined)) throw staleSnapshot();
+    if (mutation && (original.frame.physical !== original.frame.receipt.frame || original.frame.session !== undefined)) throw staleSnapshot();
+    // Target preparation is a read. Under a mutation execution it must not
+    // allocate an issued-input slot/continuation or change dispatch outcome.
+    const current = await revalidateOriginal(original, (node, check) => this.fields.original(node, check, mutation), guard, editing);
+    guard();
     this.readiness.assertInspection(current.frame, guard); return current;
   }
   async snapshot(input: Contract<'browser.SnapshotInput'>, execution: ActionExecution, identity: string): Promise<Contract<'browser.SnapshotResult'>> {
@@ -64,7 +62,7 @@ export class SnapshotInspection {
     const raw: FrameTreeRead[] = []; let inserted = false;
     try {
       guard();
-      if (input.tab !== stamp.target.id || input.controlGeneration !== stamp.generation) throw staleSnapshot();
+      if (input.tab !== stamp.target.id) throw staleSnapshot();
       const scoped = input.root ? await this.resolve(input.root.snapshot, input.root.ref, execution) : undefined;
       guard();
       const frames = await execution.dispatch(() => this.readiness.inspection(stamp.document as HostDocument, guard)), frame = frames[0];
@@ -118,8 +116,8 @@ export class SnapshotInspection {
         if (truncated && input.allowTruncation === false) throw new BrowserFailure({ code: 'snapshot_truncated',
           message: 'The complete page exceeds snapshot bounds.', retryable: true, remedy: 'Request a smaller current subtree.' });
         const result: Contract<'browser.SnapshotResult'> = { tab: stamp.target.id, snapshot: identity,
-          navigation: stamp.document.navigation, controlGeneration: stamp.generation, domRevision: before,
-          url: publicURL(selectedDOM.address), title: selectedDOM.title, tree: bounded.tree, truncated };
+          navigation: stamp.document.navigation, domRevision: before,
+          url: selectedDOM.address, title: selectedDOM.title, tree: bounded.tree, truncated };
         if (Buffer.byteLength(JSON.stringify(result), 'utf8') > 512 * 1024) throw new BrowserFailure({ code: 'snapshot_truncated',
           message: 'The complete snapshot exceeds browser capacity.', retryable: true, remedy: 'Request a smaller current subtree.' });
         await check(); await this.readiness.verifyInspection(proven, guard); guard(); return result;

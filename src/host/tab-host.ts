@@ -3,20 +3,18 @@ import { performance } from 'node:perf_hooks';
 import { createHash } from 'node:crypto';
 import { setTimeout as pause } from 'node:timers/promises';
 import type { Contract } from '../contracts/generated.js';
-import { bindingKey } from '../native/retirement.js';
-import { TabAuthority, type DocumentReceipt, type RecoveryTransition } from './authority.js';
+import { TabAuthority, type DocumentReceipt, type PageLife, type RecoveryTransition } from './authority.js';
 import type { DocumentFault } from './documents.js';
 import { refused, userURL, assertTabRegistry, type AgentOpenScope, type TabLifecycle, type TabRegistry, type TabState, type TabTarget } from './tabs.js';
 import { assertPageRetirement, assertPageSurface, assertWindowHost, type PageRetirement, type PageSurface, type WindowHost } from './windows.js';
 import { ActionQueue, type ActionExecution } from './actions.js';
 import { DeliveryAuthority, responseBytes, type DeliveryProof } from './delivery.js';
-import { createSharing } from './sharing.js';
 import { projectAgentTabs } from './projections.js';
 import { assertShellRegistration, type ShellAuthority, type ShellRegistration } from './shell-ipc.js';
 import { assertNativeFailureBoundary, type NativeFailureBoundary } from '../runtime/bootstrap.js';
 import { assertHostLifecycle, type HostControlPort, type HostLifecycle } from '../runtime/lifecycle.js';
 import type { ConnectionContext, ProtectedDispatchPort, Request, ControlFrameKind } from '../runtime/transport.js';
-import { BrowserFailure, ForegroundWorkRequired, unavailable } from '../contracts/errors.js';
+import { BrowserFailure, unavailable, windowInUse } from '../contracts/errors.js';
 import { validator } from '../contracts/schema.js';
 import { isSubscriptionHome } from './profile-navigation.js';
 
@@ -35,19 +33,15 @@ function isSubscriptionLanding(address: string, destination: string): boolean {
       (current.origin === 'https://claude.ai' && current.pathname === '/new'));
 }
 
-export interface HandoffResult { readonly state: TabState; readonly settledAction?: Contract<'browser.SettledAction'> }
-/** Actual admitted engine work and unfinished sequence tracking, supplied by
- * the action owner. A resolved CDP call is never a balanced-sequence receipt. */
-export interface HandoffOperations {
-  stop(target: TabTarget): void;
-  drain(target: TabTarget, deadline: number): Promise<Contract<'browser.SettledAction'> | undefined>;
-  unsafe(target: TabTarget): boolean;
-  outcome(target: TabTarget): Contract<'browser.SettledAction'> | undefined;
-  /** Disable agent drag interception only after genuine command/sequence drain. */
-  leaveAgentMode(target: TabTarget, document: DocumentReceipt, deadline: number): Promise<void>;
+/** The agents' work in one tab, as the action queue knows it. A resolved CDP call is never proof
+ * that an input sequence is balanced. */
+export interface PageWork {
+  /** Resolves once all work that was stopped in the tab has settled. */
+  settled(target: TabTarget): Promise<void>;
+  /** Whether work that was stopped in the tab has not settled or left an input sequence unfinished. */
+  stranded(target: TabTarget): boolean;
   retired(target: TabTarget): void;
 }
-interface PendingTake { expected: number; promise: Promise<HandoffResult>; page: PageSurface }
 /** A local wait expiring says nothing about the original operation's safety. */
 export async function bounded<T>(deadline: number, work: () => Promise<T>): Promise<T> {
   if (performance.now() >= deadline) throw refused('request_refused');
@@ -59,19 +53,20 @@ export async function bounded<T>(deadline: number, work: () => Promise<T>): Prom
     if (performance.now() >= deadline) throw refused('request_refused'); return result;
   } finally { if (timer) clearTimeout(timer); }
 }
-/** The one host Take path. No default operation, native or readiness provider. */
-export class HandoffController {
-  private readonly pending = new Map<TabTarget, PendingTake>();
+/** What the host does with a page that has failed and with a page in which an agent's stopped
+ * action is in doubt. The input block goes on for a failed page and for no page an agent merely
+ * works in. No default operation, native or readiness provider. */
+export class PageFailures {
+  private readonly pending = new Map<TabTarget, { page: PageSurface; promise: Promise<void> }>();
   private readonly notified = new WeakMap<PageSurface, PageRetirement>();
   private readonly retirementWaits = new WeakMap<PageSurface, { deadline: number; receipt?: PageRetirement; complete: boolean }>();
-  constructor(readonly authority: TabAuthority, readonly operations: HandoffOperations,
-    readonly selected: (target: TabTarget) => boolean) {}
+  constructor(readonly authority: TabAuthority, readonly work: PageWork) {}
   private synchronous(operation: () => void): void {
     try { const result: unknown = operation(); if (result !== undefined) return this.authority.exhausted(); }
     catch { return this.authority.exhausted(); }
   }
   /** Exact full native acknowledgement; all failures retain the real fatal path. */
-  private mark(target: TabTarget, blocked: boolean): void {
+  mark(target: TabTarget, blocked: boolean): void {
     const page = target.page;
     page.window.guardRetirementTransition(() => {
       const before = page.binding(), after = page.setNativeBlocked(blocked);
@@ -93,10 +88,6 @@ export class HandoffController {
           after.webContentsId !== before.webContentsId || after.webContentsId !== target.page.view.webContents.id ||
           after.revision !== before.revision + 1 || after.blocked !== blocked) return this.authority.exhausted();
     });
-  }
-  private original(target: TabTarget): PageSurface {
-    const page = this.pending.get(target)?.page;
-    if (!page || page !== target.page) return this.authority.exhausted(); return page;
   }
   private async waitRetirement(target: TabTarget, page: PageSurface): Promise<PageRetirement> {
     let wait = this.retirementWaits.get(page);
@@ -120,7 +111,7 @@ export class HandoffController {
       wait.complete = true; return receipt;
     } catch { return this.authority.exhausted(); }
   }
-  /** Registry removal and Take share this once-only genuine settlement. */
+  /** Registry removal and a failed page share this once-only genuine settlement. */
   retired(target: TabTarget): void {
     const receipt = target.page.retirement();
     try {
@@ -130,150 +121,57 @@ export class HandoffController {
       const previous = this.notified.get(target.page);
       if (previous) { if (previous !== receipt) return this.authority.exhausted(); return; }
       this.notified.set(target.page, receipt); // before callback reentry
-      this.synchronous(() => this.operations.retired(target));
+      this.synchronous(() => this.work.retired(target));
     } catch { return this.authority.exhausted(); }
   }
-  private async superseded(target: TabTarget): Promise<never> {
-    try {
-      if (!this.authority.wasClosed(target)) return this.authority.exhausted();
-      await this.waitRetirement(target, this.original(target)); this.retired(target);
-    } catch { return this.authority.exhausted(); }
-    // This is genuine same-original Close, not a successful old Take reply.
-    throw refused('state_changed');
-  }
-  take(target: TabTarget, expected: number, fault?: DocumentFault): Promise<HandoffResult> {
-    this.authority.assertAdmission();
-    if (this.authority.wasClosed(target)) throw refused('tab_not_found');
-    const existing = this.pending.get(target);
-    if (existing) {
-      if (expected !== existing.expected && expected !== existing.expected + 1) throw refused('state_changed');
-      if (fault) {
-        this.authority.pageFailed(target, fault);
-        if (!this.authority.wasClosed(target) && target.page === existing.page && !existing.page.retirement()) this.mark(target, true);
-      }
-      return existing.promise;
-    }
-    const before = this.authority.expected(target, expected);
-    if (before.controller.kind !== 'agent' || before.handoff !== 'idle') throw refused('request_refused');
-    let resolve!: (value: HandoffResult) => void, reject!: (error: unknown) => void;
-    const promise = new Promise<HandoffResult>((yes, no) => { resolve = yes; reject = no; });
-    // Record before invalidators, native calls or state publication can reenter.
-    this.pending.set(target, { expected, promise, page: target.page });
-    try {
-      this.authority.beginTake(target, expected, fault);
-      this.synchronous(() => this.operations.stop(target));
-      if (!this.authority.wasClosed(target)) this.mark(target, true);
-      this.authority.changed();
-      void this.finish(target, performance.now() + 1000).then(resolve, reject).finally(() => {
-        if (this.pending.get(target)?.promise === promise) this.pending.delete(target);
-      }).catch(() => {});
-    } catch (error) { this.pending.delete(target); reject(error); }
+  /** Whether the stop of the agents' work in the tab's page has not settled yet. Recovery waits for it. */
+  settling(target: TabTarget): boolean { return this.pending.has(target); }
+  /** The stopped work gets one second. When it has not settled by then, or left an input sequence
+   * unfinished, the page fails: the block goes on and the page's process goes. Nothing is replayed
+   * and no release, drop or commit is made up. The tab stays until the person recovers it. */
+  private settle(target: TabTarget): Promise<void> {
+    const page = target.page, existing = this.pending.get(target);
+    if (existing?.page === page) return existing.promise;
+    const promise: Promise<void> = this.finish(target, page).finally(() => {
+      if (this.pending.get(target)?.promise === promise) this.pending.delete(target);
+    });
+    this.pending.set(target, { page, promise }); void promise.catch(() => {});
     return promise;
   }
-  private async finish(target: TabTarget, deadline: number): Promise<HandoffResult> {
-    const page = this.original(target);
-    let settledAction: Contract<'browser.SettledAction'> | undefined;
-    let readyDocument: DocumentReceipt | undefined;
+  private async finish(target: TabTarget, page: PageSurface): Promise<void> {
+    try { await bounded(performance.now() + 1000, () => this.work.settled(target)); } catch { this.authority.assertHealthy(); }
+    // A close or a recovery that came meanwhile retires this page itself.
+    const superseded = () => this.authority.wasClosed(target) || target.page !== page || Boolean(page.retirement());
+    if (superseded() || !this.work.stranded(target)) return;
+    this.authority.pageStopped(target);
+    if (superseded()) return;
+    this.mark(target, true); this.authority.changed();
     try {
-      settledAction = await bounded(deadline, () => this.operations.drain(target, deadline));
-      if (!this.authority.wasClosed(target) && !this.operations.unsafe(target) && !target.page.retirement()) {
-        const document = this.authority.document(target);
-        await bounded(deadline, () => this.operations.leaveAgentMode(target, document, deadline));
-        this.authority.assertDocument(target, document);
-        if (!this.operations.unsafe(target) && this.authority.document(target) === document) readyDocument = document;
-      }
-    } catch { this.authority.assertHealthy(); }
-    this.original(target);
-    if (this.authority.wasClosed(target)) return this.superseded(target);
-    this.authority.assertAdmission();
-    if (readyDocument && !this.authority.wasClosed(target) && !this.authority.faultAvailability(target)) {
-      try { this.authority.assertDocument(target, readyDocument); }
-      catch { this.authority.assertHealthy(); readyDocument = undefined; }
-    }
-    if (this.authority.wasClosed(target)) return this.superseded(target);
-    let enabled = false;
-    if (readyDocument && !this.authority.faultAvailability(target) && !this.operations.unsafe(target) && !target.page.retirement()) {
-      if (this.authority.wasClosed(target)) return this.superseded(target);
-      this.original(target);
-      if (this.operations.unsafe(target) || page.retirement()) return this.authority.exhausted();
-      this.mark(target, false);
-      if (this.authority.wasClosed(target)) return this.superseded(target);
-      if (!this.authority.faultAvailability(target) && !page.retirement()) {
-        this.authority.finishTake(target, true, false, readyDocument); enabled = true;
-      }
-    }
-    if (!enabled) {
-      const known = this.operations.outcome(target);
-      if (known) settledAction = { ...known };
-      try {
-        // Start the one exact retirement before awaiting its existing receipt.
-        // Repeated/superseding callers share the same wait and deadline.
-        if (!this.retirementWaits.has(page)) this.retirementWaits.set(page, { deadline: performance.now() + 1000, complete: false });
-        const kickoff = page.retire(); void kickoff.catch(() => {}); // canonical receipt below owns proof/failure
-        await this.waitRetirement(target, page); this.retired(target);
-      } catch { return this.authority.exhausted(); }
-      if (this.authority.wasClosed(target)) return this.superseded(target);
-      this.authority.finishTake(target, false, true);
-    }
-    this.authority.changed();
-    if (this.authority.wasClosed(target)) return this.superseded(target);
-    return { state: this.authority.state(target), ...(settledAction ? { settledAction } : {}) };
+      // Start the one exact retirement before awaiting its existing receipt.
+      if (!this.retirementWaits.has(page)) this.retirementWaits.set(page, { deadline: performance.now() + 1000, complete: false });
+      const kickoff = page.retire(); void kickoff.catch(() => {}); // canonical receipt below owns proof/failure
+      await this.waitRetirement(target, page); this.retired(target);
+    } catch { return this.authority.exhausted(); }
+    if (this.authority.wasClosed(target) || target.page !== page) return;
+    this.authority.pageRetired(target); this.authority.changed();
   }
-  release(target: TabTarget, recipient: string, expected: number): Promise<HandoffResult> {
-    this.authority.owner(target, recipient, expected); return this.take(target, expected);
-  }
+  /** The page failed: its renderer crashed, stopped answering or lost its document. Every agent's
+   * call for the tab is refused from now on, and the block is on while the admitted work drains. */
   failure(target: TabTarget, fault: DocumentFault): Promise<void> {
     if (this.authority.wasClosed(target)) return Promise.resolve();
-    const state = this.authority.state(target), page = fault.page;
-    if (state.controller.kind === 'agent' || state.handoff === 'taking')
-      return this.take(target, state.generation, fault).then(() => {});
+    const page = fault.page;
     this.authority.pageFailed(target, fault);
     if (target.page !== page) throw refused('state_changed');
-    const retired = page.retirement();
-    if (retired) return this.waitRetirement(target, page).then(() => { this.retired(target); });
-    this.mark(target, true); this.authority.changed(); return Promise.resolve();
+    if (page.retirement()) return this.waitRetirement(target, page).then(() => { this.retired(target); });
+    this.mark(target, true); this.authority.changed();
+    return this.settle(target);
   }
-  /** Cleanup, unlike an old public Take reply, may join a verified Close that
-   * superseded this exact target without making normal close profile-fatal. */
-  settleOwnership(target: TabTarget, expected: number): Promise<void> {
-    const page = target.page;
-    const closed = async () => { await this.waitRetirement(target, page); this.retired(target); };
-    if (this.authority.wasClosed(target)) return closed();
-    let pending: Promise<HandoffResult>;
-    try { pending = this.take(target, expected); }
-    catch (error) { if (this.authority.wasClosed(target)) return closed(); throw error; }
-    return pending.then(() => {}, error => {
-      if (this.authority.wasClosed(target)) return closed(); throw error;
-    });
-  }
-  /** Entire native check/mark/controller commit executes without yielding to an
-   * OS input event. Refused busy interaction stays intact and is never queued. */
-  returnControl(target: TabTarget, recipient: string, expected: number, assertCapability?: () => void): HandoffResult {
-    const state = this.authority.expected(target, expected);
-    const attachment = this.authority.attachment(recipient);
-    if (!this.selected(target) || state.controller.kind !== 'user' || state.handoff !== 'idle' ||
-        !state.visibleTo.includes(recipient) || !state.inputReady || state.pageAvailability !== 'ready' ||
-        this.operations.unsafe(target) || target.page.retirement()) throw refused('request_refused');
-    const document = this.authority.document(target);
-    const before = target.page.binding();
-    if (before.blocked || before.retired) return this.authority.exhausted();
-    const interaction = this.authority.boundary.native.ownership.interactionState(bindingKey(before));
-    if (interaction.busy || interaction.buttons || interaction.pressedButtons || interaction.wheel || interaction.momentum ||
-        interaction.htmlSource || interaction.htmlTarget || interaction.marked)
-      throw refused('request_refused', 'Finish or cancel the current interaction, then Return control.');
-    // Providers may check facts; none can schedule a deferred grant. Recheck
-    // selection, recipient and document immediately before the native commit.
-    this.authority.assertDocument(target, document);
-    this.authority.expected(target, expected);
-    if (!this.selected(target) || this.authority.attachment(recipient) !== attachment ||
-        !this.authority.state(target).visibleTo.includes(recipient)) throw refused('state_changed');
-    assertCapability?.();
-    this.mark(target, true);
-    this.authority.publishReturn(target, recipient, expected, document);
-    this.authority.changed();
-    const after = this.authority.owner(target, recipient, expected + 1);
-    if (after.handoff !== 'idle' || this.authority.document(target) !== document) throw refused('state_changed');
-    return { state: after };
+  /** An agent's action that had reached the page was stopped: its request was cancelled, its agent
+   * disconnected, or it failed or reached its deadline. This fails no page and turns no block on
+   * unless the action then does not settle. */
+  stopped(target: TabTarget): Promise<void> {
+    if (this.authority.wasClosed(target) || target.page.retirement()) return Promise.resolve();
+    return this.settle(target);
   }
 }
 
@@ -288,19 +186,18 @@ export interface HostJob {
  * supplies physical readiness/recovery; Tools supplies classified inspection
  * and operation-specific trusted input/settlement. Every asynchronous provider
  * must call the supplied guard before each engine issue or host mutation. */
-export interface OwnershipOperations {
+export interface TabHostOperations {
   info(): Readonly<Omit<Contract<'browser.BrowserInfo'>, 'client'>>;
   agent(request: AgentRequest, execution: ActionExecution, inspectionIdentity?: string): Promise<unknown>;
   preparePage?(target: TabTarget, guard: () => void): Promise<() => void>;
-  prepareReturn?(target: TabTarget, document: DocumentReceipt, guard: () => void): Promise<() => void>;
   user(request: UserRequest, target: TabTarget, job: HostJob): Promise<void>;
-  recover(target: TabTarget, expected: number, job: { readonly deadline: number; assertCurrent(): void }): Promise<void>;
+  recover(target: TabTarget, expected: PageLife, job: { readonly deadline: number; assertCurrent(): void }): Promise<void>;
   invalidate(target: TabTarget, recipient?: string): void;
   shutdown(): void;
-  leaveAgentMode(target: TabTarget, document: DocumentReceipt, deadline: number,
-    job: { readonly generation: number; assertCurrent(): void }): Promise<void>;
+  /** Switches the page's drag interception off, which an agent's changing action switched on. */
+  endInterception(target: TabTarget, page: PageSurface, deadline: number, job: { assertCurrent(): void }): Promise<void>;
 }
-export interface OwnershipHost {
+export interface TabHost {
   readonly authority: TabAuthority;
   readonly lifecycle: TabLifecycle;
   readonly shell: ShellAuthority;
@@ -310,25 +207,28 @@ export interface OwnershipHost {
   bindRuntime(runtime: HostLifecycle): void;
   runEnd(attachment: string): void;
   healthFailure(target: TabTarget, fault: DocumentFault): Promise<void>;
-  /** Only the exact successful recovery producer can publish this fresh user page. */
+  /** Only the exact successful recovery producer can publish the tab's fresh page. */
   recovered(transition: RecoveryTransition, receipt: DocumentReceipt, assertCurrent: () => void): void;
   documentReady(target: TabTarget, receipt: DocumentReceipt): void;
 }
-interface ScopedTarget { page: PageSurface; generation: number; grantEpoch: number | undefined; parent?: TabTarget }
+interface ScopedTarget { page: PageSurface; parent?: TabTarget }
+/** One `browser_tab_open` call that has not been answered yet, with the tab it opened and the tabs
+ * that tab's page opened meanwhile. A call that fails or is stopped leaves none of them. */
 interface PendingOpen {
   action: string; recipient: string; request: string; targets: Map<TabTarget, ScopedTarget>;
   cancelled: boolean; committed: boolean; root?: TabTarget;
   failedRoots: Set<TabTarget>;
 }
 interface StagedProof { proof: DeliveryProof; invalidated: boolean; listDigest?: string }
-/** Closed canonical contribution. This does not launch, install, choose a
- * profile, construct an EngineAuthority or qualify/open ordinary entry. */
-export function createOwnershipHost(boundary: NativeFailureBoundary, documents: import('./authority.js').DocumentAuthority,
-  operations: OwnershipOperations, proof?: ArmedHostSnapshot, operation: object = documents): OwnershipHost {
+/** The host of one profile's tabs. Every tab is open to the person and to every connected agent
+ * of the profile; nothing holds them apart. This is the closed canonical contribution: it does not
+ * launch, install, choose a profile, construct an EngineAuthority or qualify/open ordinary entry. */
+export function createTabHost(boundary: NativeFailureBoundary, documents: import('./authority.js').DocumentAuthority,
+  operations: TabHostOperations, proof?: ArmedHostSnapshot, operation: object = documents): TabHost {
   assertNativeFailureBoundary(boundary);
   for (const method of ['current', 'assertCurrent', 'assertFault', 'prepare', 'assertSuccessor'] as const)
     if (typeof documents[method] !== 'function') throw unavailable('browser');
-  for (const method of ['info', 'agent', 'user', 'recover', 'invalidate', 'shutdown', 'leaveAgentMode'] as const)
+  for (const method of ['info', 'agent', 'user', 'recover', 'invalidate', 'shutdown', 'endInterception'] as const)
     if (typeof operations[method] !== 'function') throw unavailable('browser');
   const authority = new TabAuthority(boundary, documents, proof, operation);
   let phase: 'prepared' | 'live' | 'closed' = 'prepared';
@@ -354,22 +254,29 @@ export function createOwnershipHost(boundary: NativeFailureBoundary, documents: 
     try { const returned: unknown = work(); if (returned !== undefined) return authority.exhausted(); }
     catch { return authority.exhausted(); }
   };
-  const queue = new ActionQueue(authority, async (target, document, deadline) => {
-    const generation = authority.state(target).generation;
-    const assertCurrent = () => {
-      authority.expected(target, generation); authority.assertDocument(target, document);
-      if (target.page !== document.page || target.page.retirement() || performance.now() >= deadline) throw refused('state_changed');
-    };
-    assertCurrent(); await operations.leaveAgentMode(target, document, deadline, { generation, assertCurrent }); assertCurrent();
+  const queue = new ActionQueue(authority, async target => {
+    // The queue requires a callback that never rejects. Only a failed host boundary throws here,
+    // and that failure is already latched as fatal.
+    try {
+      if (phase !== 'live' || !authority.knowsTarget(target) || authority.wasClosed(target) || target.page.retirement()) return;
+      const deadline = performance.now() + 1000, page = target.page, life = authority.life(target);
+      const assertCurrent = () => {
+        authority.expected(target, life);
+        if (target.page !== page || page.retirement()) throw refused('state_changed');
+      };
+      // Disable on that physical page even if the action navigated to a different document.
+      // The provider latches a page failure if it cannot confirm cleanup before the deadline.
+      await operations.endInterception(target, page, deadline, { assertCurrent });
+    } catch { /* fatal boundary already recorded */ }
   });
-  const handoff = new HandoffController(authority, queue, target => tabs().selected(target.page.window) === target);
-  const sharing = createSharing(authority, handoff), delivery = new DeliveryAuthority(authority, tabs);
+  const failures = new PageFailures(authority, queue);
+  const delivery = new DeliveryAuthority(authority, tabs);
   authority.onInvalidate(event => {
     for (const [context, records] of staged) for (const record of records.values()) {
       const proof = record.proof;
       if ((event.recipient === undefined || context.attachment?.id === event.recipient) &&
           (proof.kind === 'tabs' || ('stamp' in proof && proof.stamp.target === event.target) ||
-          ((proof.kind === 'release' || proof.kind === 'close') && proof.receipt.target === event.target))) record.invalidated = true;
+          (proof.kind === 'close' && proof.receipt.target === event.target))) record.invalidated = true;
     }
   });
   authority.onInvalidate(event => operations.invalidate(event.target, event.recipient));
@@ -390,24 +297,25 @@ export function createOwnershipHost(boundary: NativeFailureBoundary, documents: 
     const recipient = client(context), params = request.params;
     if (['browser_info', 'browser_tabs_list', 'browser_tab_open'].includes(params.name)) return;
     const args = params.arguments;
-    if (!('tab' in args) || !('controlGeneration' in args)) throw refused('tab_not_found');
-    const target = authority.target(args.tab); authority.visible(target, recipient); authority.expected(target, args.controlGeneration);
-    if (params.name === 'browser_release' || params.name === 'browser_tab_close') { authority.owner(target, recipient, args.controlGeneration); return; }
-    const mutation = !['browser_snapshot', 'browser_screenshot'].includes(params.name);
-    const stamp = authority.capture(target, recipient, args.controlGeneration, mutation);
-    if (mutation) {
+    if (!('tab' in args)) throw refused('tab_not_found');
+    // Every connected agent of the profile reads, acts in and closes every open tab of it.
+    const target = authority.target(args.tab); authority.visible(target, recipient);
+    if (params.name === 'browser_tab_close') return;
+    const stamp = authority.capture(target, recipient);
+    if (!['browser_snapshot', 'browser_screenshot'].includes(params.name)) {
       if (!('snapshot' in args)) throw refused('request_refused'); authority.requireSnapshot(args.snapshot, stamp);
     } else {
-      if (params.name === 'browser_screenshot' && 'snapshot' in args) authority.requireSnapshot(args.snapshot, stamp, false);
-      if ('root' in args && args.root) authority.requireSnapshot(args.root.snapshot, stamp, false);
+      if (params.name === 'browser_screenshot' && 'snapshot' in args) authority.requireSnapshot(args.snapshot, stamp);
+      if ('root' in args && args.root) authority.requireSnapshot(args.root.snapshot, stamp);
     }
   };
-  const markPrepared = (target: TabTarget, generation: number, receipt: DocumentReceipt) => {
-    const beforeState = authority.expected(target, generation); authority.assertDocument(target, receipt);
-    if (!receipt.ready || receipt.availability !== 'ready' || authority.faultAvailability(target) || beforeState.handoff !== 'idle')
+  /** The block goes off only here and at the end of a recovery: the page's current document and
+   * input are ready and the native adapter acknowledged the change. */
+  const markPrepared = (target: TabTarget, life: PageLife, receipt: DocumentReceipt) => {
+    const beforeState = authority.expected(target, life); authority.assertDocument(target, receipt);
+    if (!receipt.ready || receipt.availability !== 'ready' || authority.faultAvailability(target) || authority.recovering(target))
       throw refused('request_refused');
     if (beforeState.inputReady && beforeState.pageAvailability === 'ready' && authority.document(target) === receipt) return;
-    if (beforeState.controller.kind === 'agent') authority.owner(target, beforeState.controller.client, generation);
     const page = target.page;
     const block = () => {
       if (authority.wasClosed(target) || target.page !== page || page.retirement()) return;
@@ -421,7 +329,7 @@ export function createOwnershipHost(boundary: NativeFailureBoundary, documents: 
     };
     try {
       page.window.guardRetirementTransition(() => {
-        const before = page.binding(), blocked = beforeState.controller.kind === 'agent', after = page.setNativeBlocked(blocked);
+        const before = page.binding(), after = page.setNativeBlocked(false);
         if (authority.wasClosed(target) || page.retirement()) return;
         if (!receipt.ready || receipt.availability !== 'ready' || authority.faultAvailability(target)) {
           const actual = page.binding();
@@ -430,9 +338,9 @@ export function createOwnershipHost(boundary: NativeFailureBoundary, documents: 
           return; // soft currentness refusal/reblock occurs outside the fatal wrapper
         }
         if (after.id !== before.id || after.nonce !== before.nonce || after.webContentsId !== before.webContentsId ||
-            after.revision !== before.revision + 1 || after.retired || after.blocked !== blocked) return authority.exhausted();
+            after.revision !== before.revision + 1 || after.retired || after.blocked) return authority.exhausted();
       });
-      authority.expected(target, generation); authority.assertDocument(target, receipt);
+      authority.expected(target, life); authority.assertDocument(target, receipt);
       authority.prepared(target, receipt);
     } catch (error) { authority.assertHealthy(); block(); throw error; }
   };
@@ -443,7 +351,6 @@ export function createOwnershipHost(boundary: NativeFailureBoundary, documents: 
       if (initial.has(target) || authority.knowsTarget(target)) return authority.exhausted();
       initial.set(target, { page: target.page, closed: false });
       live();
-      if (state.controller.kind === 'agent' && !authority.connected(state.controller.client)) throw refused('request_refused');
       authority.register(target, state); initial.delete(target);
     },
     state: target => authority.state(target),
@@ -456,25 +363,20 @@ export function createOwnershipHost(boundary: NativeFailureBoundary, documents: 
       pending.closed = true; synchronous(() => operations.invalidate(target));
     },
     removed(target) {
-      handoff.retired(target);
+      failures.retired(target);
       if (authority.knowsTarget(target)) { authority.removed(target); return; }
       const pending = initial.get(target);
       if (!pending?.closed || pending.page !== target.page) return authority.exhausted(); initial.delete(target);
     },
     async prepare(target, url) {
-      live(); const before = authority.state(target), generation = before.generation;
-      await queue.prepare(target, generation, async (signal, assertCurrent) => {
-        const guarded = () => {
-          assertCurrent();
-          if (before.controller.kind === 'agent') authority.owner(target, before.controller.client, generation);
-          else if (authority.state(target).controller.kind !== 'user') throw refused('state_changed');
-        };
+      live(); const life = authority.life(target);
+      await queue.prepare(target, life, async (signal, assertCurrent) => {
         if (operations.preparePage) {
-          const consume = await operations.preparePage(target, guarded);
-          guarded(); consume();
+          const consume = await operations.preparePage(target, assertCurrent);
+          assertCurrent(); consume();
         }
-        await documents.prepare(target, url, { signal, assertCurrent: guarded }); guarded();
-        const receipt = authority.refreshDocument(target); markPrepared(target, generation, receipt);
+        await documents.prepare(target, url, { signal, assertCurrent }); assertCurrent();
+        const receipt = authority.refreshDocument(target); markPrepared(target, life, receipt);
       });
     },
     changed: () => authority.changed(), exhausted: () => authority.exhausted(),
@@ -488,51 +390,25 @@ export function createOwnershipHost(boundary: NativeFailureBoundary, documents: 
     }).catch(() => {});
     return work;
   };
+  /** Closes a tab of an open call that failed or was stopped. Its agent was never told of the tab. */
   const closeScoped = (record: PendingOpen, target: TabTarget): Promise<void> => {
     const original = record.targets.get(target);
     if (!original) return Promise.reject(unavailable('browser'));
-    // A later explicit Return to this recipient is independent authority. An
-    // old request may not revoke it merely because the physical page is shared.
-    if (authority.newerLease(target, record.recipient, original.generation)) return Promise.resolve();
-    const revokeResidual = () => {
-      if (original.grantEpoch !== undefined && authority.grantEpoch(target, record.recipient) === original.grantEpoch)
-        authority.revoke(target, record.recipient);
-    };
     if (target.page !== original.page) {
+      // The person has recovered the tab meanwhile and so taken it up. It stays.
       const receipt = original.page.retirement();
       if (!receipt) return authority.exhausted(); assertPageRetirement(original.page, receipt);
       if (receipt.phase !== 'retired') return authority.exhausted();
-      if (authority.knowsTarget(target) && !authority.wasClosed(target)) revokeResidual();
       return Promise.resolve();
-    }
-    if (!authority.wasClosed(target)) {
-      if (!authority.knowsTarget(target)) return authority.exhausted();
-      revokeResidual();
-      const state = authority.state(target);
-      if (state.controller.kind !== 'agent' || state.controller.client !== record.recipient || state.generation !== original.generation) {
-        // Preserve a person's Take and its genuine native drain. New grants
-        // with another epoch and another controller are never swept.
-        return state.controller.kind === 'user' && state.handoff === 'taking' && state.generation === original.generation + 1
-          ? trackCleanup(record.recipient, handoff.settleOwnership(target, original.generation)) : Promise.resolve();
-      }
     }
     const previous = retiring.get(original.page); if (previous) return previous;
     let resolve!: () => void, reject!: (error: unknown) => void;
     const completion = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
     retiring.set(original.page, completion); // before native/selection callbacks
     let work: Promise<void>;
-    try {
-      work = authority.wasClosed(target) ? handoff.settleOwnership(target, original.generation)
-        : tabs().closeUser(target.page.window, target.id, original.generation);
-    } catch (error) {
-      if (authority.wasClosed(target)) work = handoff.settleOwnership(target, original.generation);
-      else {
-        const state = authority.state(target);
-        if (state.generation !== original.generation || state.controller.kind !== 'agent' || state.controller.client !== record.recipient)
-          work = Promise.resolve();
-        else work = Promise.reject(error);
-      }
-    }
+    try { work = tabs().close(target.id); }
+    // A tab that is gone already, or whose window is closing, is retired by that close.
+    catch (error) { work = error instanceof BrowserFailure && error.detail.code === 'tab_not_found' ? Promise.resolve() : Promise.reject(error); }
     void work.then(resolve, reject);
     return trackCleanup(record.recipient, completion);
   };
@@ -562,12 +438,13 @@ export function createOwnershipHost(boundary: NativeFailureBoundary, documents: 
     registered(target, opener) {
       if (!authority.knowsTarget(target) || record.targets.has(target) || (opener && !record.targets.has(opener)) ||
           (!opener && record.root !== undefined)) return authority.exhausted();
-      record.targets.set(target, { page: target.page, generation: 1, grantEpoch: authority.grantEpoch(target, record.recipient),
-        ...(opener ? { parent: opener } : {}) });
+      record.targets.set(target, { page: target.page, ...(opener ? { parent: opener } : {}) });
       if (!opener) record.root = target;
     },
     failed: target => failOpen(record, target),
   });
+  /** A disconnect fails no page, turns no block on and closes no tab. The agent's waiting actions
+   * and its snapshots go, and an action of it that had reached a page gets the bound of a stop. */
   const disconnect = (id: string): void => {
     const context = contexts.get(id);
     if (!context && !authority.connected(id)) return;
@@ -580,16 +457,13 @@ export function createOwnershipHost(boundary: NativeFailureBoundary, documents: 
       requests.delete(context);
       staged.delete(context);
     }
-    const targets = authority.detach(id), pending: Promise<unknown>[] = [];
-    for (const record of pendingOpens) pending.push(failOpen(record));
-    // Identity is gone before native/abort callbacks; all grants and references
-    // are synchronously closed before asynchronous settlement is joined.
-    for (const target of targets) {
-      if (authority.wasClosed(target)) { pending.push(handoff.settleOwnership(target, 1)); continue; }
-      const state = authority.state(target);
-      if (state.controller.kind === 'agent' && state.controller.client === id) pending.push(handoff.settleOwnership(target, state.generation));
-      authority.revoke(target, id);
-    }
+    const reached = queue.reached(id);
+    // Identity is gone before native/abort callbacks; the agent's work is synchronously
+    // dropped before asynchronous settlement is joined.
+    authority.detach(id);
+    const pending: Promise<unknown>[] = pendingOpens.map(record => failOpen(record));
+    for (const target of authority.targets()) authority.invalidate(target, id);
+    for (const target of reached) pending.push(failures.stopped(target));
     const cleanup = Promise.all(pending).then(() => {}); void cleanup.catch(() => {}); cleanups.set(id, cleanup); authority.changed();
   };
   const control = Object.freeze<HostControlPort>({
@@ -626,65 +500,51 @@ export function createOwnershipHost(boundary: NativeFailureBoundary, documents: 
     },
     windowCount: () => [...windows.keys()].filter(host => !host.window.isDestroyed()).length,
   });
+  /** The person's navigation from the toolbar. It is theirs in every tab. */
   const userJob = async (request: UserRequest, target: TabTarget) => {
-    const generation = request.params.controlGeneration, deadline = performance.now() + (request.method === 'user_navigate' ? 15000 : 5000);
+    const life = authority.life(target), deadline = performance.now() + (request.method === 'user_navigate' ? 15000 : 5000);
     if (request.method === 'user_navigate') userURL(request.params.url);
     let active = true;
     try {
-      await bounded(deadline, () => queue.prepare(target, generation, async (signal, guard) => {
+      await bounded(deadline, () => queue.prepare(target, life, async (signal, guard) => {
         const assertCurrent = () => {
-          guard(); const state = authority.expected(target, generation);
-          if (!active || performance.now() >= deadline || state.controller.kind !== 'user' || state.handoff !== 'idle') throw refused('state_changed');
+          guard(); authority.expected(target, life);
+          if (!active || performance.now() >= deadline) throw refused('state_changed');
         };
         await operations.user(request, target, { signal, deadline, assertCurrent }); assertCurrent();
-        const receipt = authority.refreshDocument(target); if (receipt.ready) markPrepared(target, generation, receipt);
+        const receipt = authority.refreshDocument(target); if (receipt.ready) markPrepared(target, life, receipt);
       }));
       authority.changed(); return { state: authority.state(target) };
     } finally { active = false; }
   };
+  /** Whether the tab is still open and in front in its window, as the shell's request took it to be. */
+  const inFront = (target: TabTarget): boolean => {
+    try { return !authority.wasClosed(target) && tabs().get(target.id) === target && tabs().selected(target.page.window) === target; }
+    catch (error) {
+      if (error instanceof BrowserFailure && error.detail.code === 'tab_not_found') return false; throw error;
+    }
+  };
   const shell = Object.freeze<ShellAuthority>({
-    assertReady: prepared, assertOperational: live, attachments: () => authority.attachments(),
+    assertReady: prepared, assertOperational: live,
     subscribe: changed => authority.subscribe(changed), exhausted: () => authority.exhausted(),
-    execute(request, target): Promise<HandoffResult> {
+    inTransition: target => authority.recovering(target) || failures.settling(target),
+    execute(request, target): Promise<{ state: TabState }> {
       live();
-      if (!('tab' in request.params) || !('controlGeneration' in request.params) || request.params.tab !== target.id ||
-          tabs().get(target.id) !== target || tabs().selected(target.page.window) !== target) throw refused('request_refused');
-      const generation = request.params.controlGeneration;
-      if (request.method === 'take') return handoff.take(target, generation);
-      const state = authority.expected(target, generation);
+      if (!('tab' in request.params) || request.params.tab !== target.id) throw refused('request_refused');
+      if (!inFront(target)) throw refused('state_changed');
       switch (request.method) {
-        case 'share': return Promise.resolve(sharing.share(target, request.params.client, generation));
-        case 'stop_sharing': return sharing.stopSharing(target, request.params.client, generation);
-        case 'return': {
-          const recipient = request.params.client;
-          if (!operations.prepareReturn) return Promise.resolve(handoff.returnControl(target, recipient, generation));
-          const page = target.page, attachment = authority.attachment(recipient), document = authority.document(target);
-          const guard = () => {
-            live();
-            const state = authority.expected(target, generation);
-            if (target.page !== page || tabs().selected(page.window) !== target || page.retirement() ||
-                state.controller.kind !== 'user' || state.handoff !== 'idle' || !state.inputReady ||
-                !state.visibleTo.includes(recipient) || authority.attachment(recipient) !== attachment)
-              throw refused('state_changed');
-            authority.assertDocument(target, document);
-          };
-          guard();
-          return operations.prepareReturn(target, document, guard).then(current => {
-            guard(); return handoff.returnControl(target, recipient, generation, current);
-          });
-        }
         case 'user_navigate': case 'back': case 'forward': case 'reload':
-          if (state.controller.kind !== 'user' || state.handoff !== 'idle') throw refused('request_refused');
           return userJob(request, target);
         case 'recover': {
-          if (state.controller.kind !== 'user' || state.handoff !== 'idle') throw refused('request_refused');
-          const original = target.page, deadline = performance.now() + 8000; let active = true;
+          // Recovery is not offered until the stop of the agents' work in the page has settled.
+          if (failures.settling(target)) throw refused('request_refused');
+          const life = authority.life(target), original = target.page, deadline = performance.now() + 8000; let active = true;
           const assertCurrent = () => {
             live(); if (!active || performance.now() >= deadline || authority.wasClosed(target)) throw refused('state_changed');
           };
-          return bounded(deadline, () => operations.recover(target, generation, { deadline, assertCurrent })).then(() => {
-            assertCurrent(); const after = authority.expected(target, generation + 1), document = authority.document(target);
-            if (after.controller.kind !== 'user' || after.handoff !== 'idle' || !after.inputReady || document.page === original ||
+          return bounded(deadline, () => operations.recover(target, life, { deadline, assertCurrent })).then(() => {
+            assertCurrent(); const after = authority.state(target), document = authority.document(target);
+            if (authority.life(target) === life || authority.recovering(target) || !after.inputReady || document.page === original ||
                 target.page.binding().blocked) throw refused('request_refused');
             authority.changed(); return { state: after };
           }).finally(() => { active = false; });
@@ -713,7 +573,8 @@ export function createOwnershipHost(boundary: NativeFailureBoundary, documents: 
     closeManagement(context, request, write) {
       authorize(context, request);
       const openWindows = [...windows.keys()].map(host => host.window).filter(window => !window.isDestroyed());
-      if ([...windows.keys()].some(host => host.hasForegroundWork())) throw new ForegroundWorkRequired('window');
+      // The management command does not close a window the person has in front.
+      if ([...windows.keys()].some(host => host.hasForegroundWork())) throw windowInUse();
       const ack = delivery.prepareClose(context, request, operations.info().profile);
       const closing = runtime!.beginManagementClose(context, request);
       // Native admission, complete ordinary fence and guarded ACK consumption
@@ -750,12 +611,13 @@ export function createOwnershipHost(boundary: NativeFailureBoundary, documents: 
           preparedPresentations.delete(context);
           const isContinuation = () => url !== undefined && prepared?.host === host && performance.now() < prepared.deadline;
           const subscriptionOpen = subscriptionProfile && url !== undefined && isSubscriptionHome(destination);
+          // The management command changes nothing in a window the person has in front,
+          // unless it continues the presentation it prepared itself.
           const opensInBackground = () => {
             if (!host.hasForegroundWork()) return false;
-            if (!isContinuation() || host.window.isDestroyed() || !host.window.isEnabled())
-              throw new ForegroundWorkRequired('window');
+            if (!isContinuation() || host.window.isDestroyed() || !host.window.isEnabled()) throw windowInUse();
             if (prepared?.empty && tabs().all().length === 0) return false;
-            if (!tabs().selected(host)) throw new ForegroundWorkRequired('window');
+            if (!tabs().selected(host)) throw windowInUse();
             return true;
           };
           if (destination !== undefined && !subscriptionOpen) opensInBackground();
@@ -792,8 +654,7 @@ export function createOwnershipHost(boundary: NativeFailureBoundary, documents: 
               const address = page.view.webContents.getURL();
               if (subscriptionOpen ? !isSubscriptionDashboard(address, destination) :
                 (opened?.destination !== destination || opened.page !== page || address !== opened.committedURL)) return false;
-              const state = tabs().state(target);
-              return state.controller.kind === 'user' && state.handoff === 'idle' && state.pageAvailability === 'ready';
+              return tabs().state(target).pageAvailability === 'ready' && !shell.inTransition(target);
             }) : undefined;
             let target = previous;
             if (target) {
@@ -807,15 +668,13 @@ export function createOwnershipHost(boundary: NativeFailureBoundary, documents: 
               const ready = target, page = ready.page, contents = page.view.webContents;
               const address = contents.getURL();
               const document = authority.document(ready);
-              const generation = tabs().state(ready).generation;
+              const life = authority.life(ready);
               const guard = () => {
                 if (signal.aborted || performance.now() >= deadline || context.canForegroundSubscription?.() !== true ||
                     ready.page !== page || page.window !== host || page.retirement() || contents.isDestroyed() ||
                     contents.getURL() !== address || !isSubscriptionLanding(address, destination) ||
                     tabs().get(ready.id) !== ready) throw refused('request_refused');
-                const state = tabs().state(ready);
-                if (state.generation !== generation || state.controller.kind !== 'user' || state.handoff !== 'idle')
-                  throw refused('request_refused');
+                if (authority.life(ready) !== life || shell.inTransition(ready)) throw refused('request_refused');
                 authority.assertDocument(ready, document);
               };
               await registration.foreground(ready, deadline, signal, guard,
@@ -830,59 +689,46 @@ export function createOwnershipHost(boundary: NativeFailureBoundary, documents: 
         } else {
           const recipient = client(context), params = request.params;
           if (params.name === 'browser_info') { value = { ...operations.info(), client: authority.attachment(recipient) }; proof = { kind: 'info' }; }
-          else if (params.name === 'browser_tabs_list') {
-            value = projectAgentTabs(tabs(), recipient, id => authority.connected(id)); proof = { kind: 'tabs', recipient };
-          } else if (params.name === 'browser_tab_open') {
+          else if (params.name === 'browser_tabs_list') { value = projectAgentTabs(tabs()); proof = { kind: 'tabs' }; }
+          else if (params.name === 'browser_tab_open') {
+            // The new tab opens behind the tab in front. It is shown only when the profile has no other tab.
             const host = windowForOpen();
-            if (host.hasForegroundWork() && !tabs().selected(host)) throw new ForegroundWorkRequired('window');
             const record: PendingOpen = { action: authority.opaque('act'), recipient, request: request.id, targets: new Map(),
               cancelled: false, committed: false, failedRoots: new Set() };
             opens.get(context)!.set(request.id, record); delivery.noteOutcome(context, request, { action: record.action, dispatchOutcome: 'not_dispatched' });
-            const pending = tabs().openAgent(host, recipient, context.attachment!.label,
-              userURL(params.arguments.url ?? 'about:blank'), scopeFor(context, record));
+            const pending = tabs().openAgent(host, recipient, params.arguments.url ?? 'about:blank', scopeFor(context, record));
             if (record.targets.size) delivery.noteOutcome(context, request, { action: record.action, dispatchOutcome: 'outcome_unknown' });
             const target = await pending;
             if (record.cancelled || signal.aborted || performance.now() >= deadline || !record.targets.has(target)) throw new BrowserFailure({
-              code: 'request_refused', message: 'The open request no longer has authority.', retryable: true,
+              code: 'request_refused', message: 'The open request was stopped before its tab was ready.', retryable: true,
               action: record.action, dispatchOutcome: 'outcome_unknown' });
-            const stamp = authority.capture(target, recipient, 1, true), receipt = authority.completedOpen(target, recipient, request.id, record.action);
-            const tab = projectAgentTabs(tabs(), recipient, id => authority.connected(id)).tabs.find(tab => tab.tab === target.id);
-            if (!tab || tab.controller !== 'agent') throw refused('state_changed');
+            const stamp = authority.capture(target, recipient), receipt = authority.completedOpen(target, recipient, request.id, record.action);
+            const tab = projectAgentTabs(tabs()).tabs.find(tab => tab.tab === target.id);
+            if (!tab) throw refused('state_changed');
             value = { action: record.action, status: 'completed', tab }; proof = { kind: 'opened', stamp, receipt };
             delivery.noteOutcome(context, request, { action: record.action, dispatchOutcome: 'completed' });
           } else {
             const args = params.arguments;
-            if (!('tab' in args) || !('controlGeneration' in args)) throw refused('tab_not_found');
-            const target = authority.target(args.tab), generation = args.controlGeneration;
-            if (params.name === 'browser_release' || params.name === 'browser_tab_close') {
-              authority.owner(target, recipient, generation);
-              const host = target.page.window;
-              if (params.name === 'browser_tab_close' && host.hasForegroundWork() && host.selected() === target.page)
-                throw new ForegroundWorkRequired('window');
-              const action = authority.opaque('act');
+            if (!('tab' in args)) throw refused('tab_not_found');
+            const target = authority.target(args.tab);
+            if (params.name === 'browser_tab_close') {
+              authority.visible(target, recipient);
+              const action = authority.opaque('act'), from = authority.life(target);
               delivery.noteOutcome(context, request, { action, dispatchOutcome: 'outcome_unknown' });
-              if (params.name === 'browser_release') {
-                const result = await handoff.release(target, recipient, generation);
-                delivery.noteOutcome(context, request, { action, dispatchOutcome: 'completed' });
-                const receipt = authority.completedRelease(target, recipient, request.id, action, generation);
-                const tab: Contract<'browser.PrivateTab'> = { tab: target.id, controller: 'user', controlGeneration: result.state.generation,
-                  observationSuspended: true, inputReady: false, pageAvailability: result.state.pageAvailability };
-                value = { action, status: 'completed', tab, ...(result.settledAction ? { settledAction: result.settledAction } : {}) };
-                proof = { kind: 'release', receipt };
-              } else {
-                await tabs().closeAgent(recipient, target.id, generation);
-                delivery.noteOutcome(context, request, { action, dispatchOutcome: 'completed' });
-                const receipt = authority.completedClose(target, recipient, request.id, action, generation);
-                value = { action, status: 'completed', tab: target.id, closed: true }; proof = { kind: 'close', receipt };
-              }
+              await tabs().close(target.id);
+              delivery.noteOutcome(context, request, { action, dispatchOutcome: 'completed' });
+              const receipt = authority.completedClose(target, recipient, request.id, action, from);
+              value = { action, status: 'completed', tab: target.id, closed: true }; proof = { kind: 'close', receipt };
             } else {
-              const mutation = !['browser_snapshot', 'browser_screenshot'].includes(params.name), stamp = authority.capture(target, recipient, generation, mutation);
+              const mutation = !['browser_snapshot', 'browser_screenshot'].includes(params.name), stamp = authority.capture(target, recipient);
               let inspectionIdentity: string | undefined;
               const result = await queue.run(stamp, params.name, { request: request.id, mutation,
                 screenshot: params.name === 'browser_screenshot', ...('snapshot' in args ? { snapshot: args.snapshot } : {}), deadline, signal }, async execution => {
                 if (params.name === 'browser_snapshot') inspectionIdentity = authority.reserveSnapshot(stamp);
                 if (params.name === 'browser_screenshot' && 'snapshot' in args) inspectionIdentity = args.snapshot;
-                const end = mutation ? tabs().beginPopupAction(target, generation) : () => {};
+                // While the action runs, the agents' rule on addresses applies to a navigation
+                // that starts in the tab and to a window its page opens.
+                const end = mutation ? tabs().beginPopupAction(target, recipient) : () => {};
                 try { return await operations.agent(request, execution, inspectionIdentity); } finally { end(); }
               });
               value = result.value;
@@ -905,11 +751,9 @@ export function createOwnershipHost(boundary: NativeFailureBoundary, documents: 
         noteFailure(context, request, error);
         const recipient = context.attachment?.id;
         const status = recipient ? queue.status(recipient, request.id) : undefined;
-        if (status?.mutation && status.dispatchOutcome === 'outcome_unknown' && !authority.wasClosed(status.target) && phase === 'live') {
-          const state = authority.state(status.target);
-          if (state.controller.kind === 'agent' && state.controller.client === recipient && state.handoff === 'idle')
-            void handoff.take(status.target, state.generation).catch(() => {});
-        }
+        // An action that reached the page and ended without settling gets the bound of a stop.
+        if (status?.mutation && status.dispatchOutcome === 'outcome_unknown' && !authority.wasClosed(status.target) && phase === 'live')
+          void failures.stopped(status.target).catch(() => {});
         throw error;
       }
     },
@@ -933,8 +777,7 @@ export function createOwnershipHost(boundary: NativeFailureBoundary, documents: 
       } else delivery.commitFailure(context, request, bytes);
     },
     redactedFailure(context, request, error) {
-      // Failure disclosure does not retain an unreported lease until finally.
-      // Start exact scope closure now; forget remains a defensive backstop.
+      // A failed open leaves no tab behind. Start closing its tabs now; forget remains a backstop.
       const open = opens.get(context)?.get(request.id);
       if (open && !open.committed) void failOpen(open).catch(() => boundary.fatal.fail('native_retirement_unavailable'));
       let mapped = error;
@@ -944,16 +787,11 @@ export function createOwnershipHost(boundary: NativeFailureBoundary, documents: 
         try {
           if ('stamp' in proof) {
             authority.visible(proof.stamp.target, recipient);
-            authority.expected(proof.stamp.target, proof.stamp.generation);
-            authority.check(proof.stamp, proof.kind === 'action' || proof.kind === 'opened');
+            authority.expected(proof.stamp.target, proof.stamp.life);
+            authority.check(proof.stamp);
             if (record.invalidated) throw refused('state_changed');
-          } else if (proof.kind === 'release' && record.invalidated) {
-            authority.visible(proof.receipt.target, recipient);
-            authority.verifyTransition(proof.receipt, 'release', recipient, request.id, proof.receipt.target.id, proof.receipt.fromGeneration);
-            throw refused('state_changed');
           } else if (proof.kind === 'tabs') {
-            const current = projectAgentTabs(tabs(), recipient, id => authority.connected(id));
-            if (record.invalidated || hash(responseBytes(request.id, true, current)) !== record.listDigest) throw refused('state_changed');
+            if (record.invalidated || hash(responseBytes(request.id, true, projectAgentTabs(tabs()))) !== record.listDigest) throw refused('state_changed');
           }
         } catch (current) {
           if (current instanceof BrowserFailure && ['tab_not_found', 'state_changed', 'stale_snapshot', 'request_refused'].includes(current.detail.code)) mapped = current;
@@ -989,16 +827,13 @@ export function createOwnershipHost(boundary: NativeFailureBoundary, documents: 
         if (!original) return authority.exhausted();
         if (status.action) delivery.noteOutcome(context, original, { action: status.action, dispatchOutcome: status.dispatchOutcome });
         queue.cancel(recipient, request);
-        if (status.mutation && status.dispatchOutcome === 'outcome_unknown' && !authority.wasClosed(status.target)) {
-          const state = authority.state(status.target);
-          if (state.controller.kind === 'agent' && state.controller.client === recipient)
-            void handoff.take(status.target, state.generation).catch(() => {});
-        }
+        if (status.mutation && status.dispatchOutcome === 'outcome_unknown' && !authority.wasClosed(status.target))
+          void failures.stopped(status.target).catch(() => {});
       }
     },
     fatal() { phase = 'closed'; return boundary.fatal.fail('native_boundary_unavailable'); },
   });
-  return Object.freeze<OwnershipHost>({ authority, lifecycle, shell, control, dispatch,
+  return Object.freeze<TabHost>({ authority, lifecycle, shell, control, dispatch,
     bind(registryValue, host, registration) {
       prepared(); assertTabRegistry(registryValue); assertWindowHost(host); assertShellRegistration(registration, host);
       if ((registry && registry !== registryValue) || windows.has(host)) throw unavailable('browser');
@@ -1012,12 +847,14 @@ export function createOwnershipHost(boundary: NativeFailureBoundary, documents: 
     },
     runEnd(id) { const context = contexts.get(id); if (context && runtime) runtime.disconnect(context); else disconnect(id); },
     healthFailure(target, fault) {
-      live(); return handoff.failure(target, fault);
+      live(); return failures.failure(target, fault);
     },
     documentReady(target, receipt) {
-      live(); const state = authority.state(target);
-      if (state.handoff !== 'idle' || authority.faultAvailability(target)) return;
-      markPrepared(target, state.generation, receipt); authority.changed();
+      live();
+      if (authority.faultAvailability(target) || authority.recovering(target)) return;
+      markPrepared(target, authority.life(target), receipt); authority.changed();
+      // The person's own drags need the interception off in a document no agent is acting in.
+      queue.quiet(target);
     },
     recovered(transition, receipt, assertCurrent) {
       const guard = () => {

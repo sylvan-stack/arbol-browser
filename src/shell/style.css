@@ -61,19 +61,12 @@ body { margin: 0; overflow: hidden; }
 }
 .facts { display: flex; flex-wrap: wrap; gap: 2px 10px; margin: 0 4px; color: var(--muted); overflow-wrap: anywhere; }
 .facts strong { flex-basis: 100%; min-width: 0; color: var(--text); font-weight: 600; }
-/* An agent's label takes one line and ends in an ellipsis. The words after it stay whole, beside it or below it. */
-#agent-label { display: inline-block; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; vertical-align: bottom; }
-#agent-label:empty { display: none; }
-#owner-text { white-space: nowrap; }
 .facts .warning { color: var(--warning); }
 .facts :empty { display: none; }
-.primary { width: 100%; min-height: 30px; background: var(--accent); color: var(--action-ink); font-weight: 600; }
-.primary:hover:enabled { background: var(--accent); filter: brightness(1.08); }
 .rail-heading, .tab-row { display: flex; align-items: center; justify-content: space-between; }
 .rail-heading { margin: 0 0 4px; padding-inline: 7px 0; }
 h1 { margin: 0; font-size: 13px; }
-#profile-list, .tabs, .actions { display: grid; gap: 2px; }
-#profile-list, .tabs { grid-template-columns: minmax(0, 1fr); }
+#profile-list, .tabs, #recovery { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
 #profile-list { gap: 6px; }
 .profile-card {
   --profile-color: #d7a479;
@@ -132,7 +125,7 @@ h1 { margin: 0; font-size: 13px; }
 .tab-row:nth-child(even) .tab, .inactive-tabs .tab:nth-child(even) {
   background: color-mix(in srgb, var(--profile-color) 10%, var(--panel));
 }
-button, input, select {
+button, input {
   border: 1px solid transparent;
   border-radius: 6px;
   background: transparent;
@@ -140,21 +133,18 @@ button, input, select {
   padding: 4px 7px;
   font: inherit;
 }
-input, select { border-color: var(--border); background: var(--inset); min-width: 0; }
-button, summary { cursor: pointer; }
-button:hover:enabled, summary:hover { background: var(--inset); }
-button:disabled, button[aria-disabled='true'], input:disabled, select:disabled { opacity: .55; cursor: default; }
+input { border-color: var(--border); background: var(--inset); min-width: 0; }
+button { cursor: pointer; }
+button:hover:enabled:not([aria-disabled='true']) { background: var(--inset); }
+button:disabled, button[aria-disabled='true'], input:disabled { opacity: .55; cursor: default; }
 .icon { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; font-size: 17px; line-height: 1; }
 .tab-close { width: 24px; height: 24px; font-size: 15px; }
-summary { border-radius: 6px; padding: 6px; }
-.actions { margin: 4px 0 0; }
-.actions button { text-align: left; }
+#recover { min-height: 30px; border-color: var(--border); }
+#recovery button { text-align: left; }
 #recovery-confirmation { display: grid; gap: 2px; margin-top: 4px; padding: 6px; border: 1px solid var(--border); border-radius: 6px; }
 #recovery-confirmation p { margin: 0 0 4px; }
 p { margin: 6px 4px; color: var(--muted); overflow-wrap: anywhere; }
 .tab-state p { margin: 0 4px; }
-p:empty, #grants:empty { display: none; }
+p:empty { display: none; }
 #problem { color: var(--failure); }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
-/* On the accent the focus colour is too faint, so the ring of Take control stands outside it, on the panel. */
-.primary:focus-visible { outline-offset: 2px; }

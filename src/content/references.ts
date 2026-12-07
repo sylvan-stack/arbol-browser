@@ -19,7 +19,9 @@ export interface OriginalReference extends OriginalNode {
 export type InspectOriginal = (node: OriginalNode, guard: () => void) => Promise<OriginalNode>;
 export async function revalidateOriginal(reference: OriginalReference, inspect: InspectOriginal,
   guard: () => void, editing = false): Promise<OriginalNode> {
-  guard(); const current = await inspect(reference, guard); guard();
+  guard();
+  if (reference.frame.receipt !== reference.stamp.document || reference.stamp.document.page !== reference.stamp.target.page) throw staleSnapshot();
+  const current = await inspect(reference, guard); guard();
   if (current.frame.receipt !== reference.frame.receipt || current.frame.physical !== reference.frame.physical ||
       current.frame.frameId !== reference.frame.frameId || current.frame.loaderId !== reference.frame.loaderId ||
       current.frame.parent?.physical !== reference.frame.parent?.physical || current.frame.ownerBackend !== reference.frame.ownerBackend || current.frame.session !== reference.frame.session ||

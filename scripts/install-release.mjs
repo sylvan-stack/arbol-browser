@@ -602,7 +602,7 @@ async function installedProfileFormat(context, selected, custody) {
       const policy = await json(join(app, relativePolicy));
       const component = metadata.value.component;
       if (!keys(component, ['name', 'version', 'build', 'contract', 'profileFormat']) ||
-          !valid('wire.ComponentInfo', { ...component, stateDirectory: policy.value.stateRoot }) ||
+          !valid('wire.StoredComponentInfo', { ...component, stateDirectory: policy.value.stateRoot }) ||
           component.build !== selected.build || policy.value.purpose !== 'production' || policy.value.build !== selected.build ||
           (policy.value.buildRoot !== join(...installation.stableBuilds, selected.build) &&
             policy.value.buildRoot !== relocatedBuildRoot(context, selected, receipt)) ||

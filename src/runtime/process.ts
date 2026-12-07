@@ -248,13 +248,13 @@ export function createLaunchTransactions(host: VerifiedHost, platform: PlatformP
             current.candidateDigest !== expected.candidateDigest || current.bootstrap?.pid !== pid) throw unavailable('browser');
         if (current.phase === 'claimed' && current.expires > platform.continuousTime()) return undefined;
         if (current.phase !== 'ready' || current.stage !== 'admitted' || current.engine?.pid !== pid ||
-            !current.runtime || current.runtime.pid !== pid || current.runtime.phase !== 'ready') throw unavailable('browser');
+            !current.runtime || current.runtime.contract !== 2 || current.runtime.pid !== pid || current.runtime.phase !== 'ready') throw unavailable('browser');
         return current.runtime;
       });
     },
     async admitted(profile: ProfileSnapshot, record: RuntimeRecord, deadline: number, request?: string, joiningStartup = false) {
       const own = request ? pending.get(request) : undefined;
-      if (request && !own) throw unavailable('browser');
+      if (record.contract !== 2 || (request && !own)) throw unavailable('browser');
       for (;;) {
         assertTime(deadline);
         const admitted = await withLaunchAttempt(profile, platform, deadline, transaction => {
@@ -269,7 +269,7 @@ export function createLaunchTransactions(host: VerifiedHost, platform: PlatformP
             if (current.expires <= platform.continuousTime()) throw unavailable('browser');
             return undefined;
           }
-          if (current.stage !== 'admitted' || !current.runtime || current.runtime.phase !== 'ready' ||
+          if (current.stage !== 'admitted' || !current.runtime || current.runtime.phase !== 'ready' || current.runtime.contract !== 2 ||
               !current.engine || !current.bootstrap ||
               current.runtime.instance !== record.instance || current.runtime.nonce !== record.nonce || current.runtime.build !== record.build ||
               current.runtime.pid !== record.pid || current.runtime.processStartId !== record.processStartId ||
@@ -576,7 +576,7 @@ export async function archiveRemovedRuntime(profile: ProfileSnapshot, owner: Own
           if (!current || JSON.stringify(actual.value) !== JSON.stringify(current)) throw unavailable('profile');
         } else if (actual.value.profileInstance !== profile.record.instance ||
             actual.value.profile !== (name === 'runtime.json' ? profile.record.id : profile.paths.root) ||
-            (name === 'runtime.json' ? !validator('wire.RuntimeRecord')(actual.value) :
+            (name === 'runtime.json' ? !validator('wire.StoredRuntimeRecord')(actual.value) :
               name !== `launch-${actual.value.request}.json`)) throw unavailable('profile');
         moves.push({ parent: runtime, name, stat: actual.stat });
       }

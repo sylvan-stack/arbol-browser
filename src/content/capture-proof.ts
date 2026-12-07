@@ -161,8 +161,8 @@ export class CaptureProof {
       timer = setTimeout(() => { this.active = false; reject(classifiedRefusal()); }, Math.max(1, remaining));
     })]).catch(() => {
       this.active = false;
-      // The canonical producer authenticates literal original-page ownership,
-      // latches RendererHealth.failed and invokes existing guarded Take/retire.
+      // Report the fault on the original page. The health handler blocks input there
+      // before retirement starts; a replacement page cannot settle this capture.
       // Keep the queue reservation until that real retirement is confirmed.
       this.documents.failPage(this.execution.stamp.target, this.receipt.page, 'unavailable', 'capture_restoration_failed');
       void this.receipt.page.retire().catch(() => this.readiness.boundary.fatal.fail('native_retirement_unavailable'));

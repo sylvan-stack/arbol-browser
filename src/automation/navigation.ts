@@ -34,9 +34,9 @@ export class AgentNavigationPolicy {
 }
 export async function navigateTrusted(inspection: SnapshotInspection, execution: ActionExecution,
   input: Contract<'browser.NavigateInput'>): Promise<Contract<'browser.ActionResult'>> {
-  const guard = inspection.guard(execution, true), { stamp } = execution;
+  const guard = inspection.guard(execution), { stamp } = execution;
   guard();
-  if (!execution.action || input.tab !== stamp.target.id || input.controlGeneration !== stamp.generation) throw staleSnapshot();
+  if (!execution.action || input.tab !== stamp.target.id) throw staleSnapshot();
   inspection.authority.requireSnapshot(input.snapshot, stamp);
   const address = agentURL(input.url, inspection.documents.lastSafeURL(stamp.target)); guard();
   // HostDocuments owns the actual issued slot, loader/frame correlation, commit,
@@ -50,8 +50,9 @@ export async function navigateTrusted(inspection: SnapshotInspection, execution:
   return navigationResult(inspection, execution, current);
 }
 function navigationResult(inspection: SnapshotInspection, execution: ActionExecution, current: HostDocument): Contract<'browser.ActionResult'> {
-  const stamp = inspection.authority.capture(execution.stamp.target, execution.stamp.attachment.id, execution.stamp.generation, true);
-  if (stamp.document !== current || !execution.action) throw staleSnapshot();
-  return { tab: stamp.target.id, action: execution.action, status: 'completed', controlGeneration: stamp.generation,
+  const original = execution.stamp, stamp = inspection.authority.capture(original.target, original.attachment.id);
+  if (stamp.attachment !== original.attachment || stamp.life !== original.life || stamp.document !== current || !execution.action)
+    throw staleSnapshot();
+  return { tab: stamp.target.id, action: execution.action, status: 'completed',
     navigation: current.navigation, pageAvailability: current.availability, inputReady: current.ready };
 }

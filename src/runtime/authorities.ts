@@ -20,7 +20,7 @@ const { constants, promises: { open, realpath, lstat } } = physicalFS;
 
 export interface PackagedIdentity {
   readonly layout: PackagedLayout;
-  readonly component: Readonly<Contract<'wire.ComponentInfo'>>;
+  readonly component: Readonly<Contract<'wire.StoredComponentInfo'>>;
   readonly sourceDigest: string;
   readonly compileDigest: string;
   readonly productDigest: string;
@@ -59,11 +59,12 @@ export async function physicalJson(path: string, limit = 1048576, deadline = Inf
       digest: createHash('sha256').update(raw).digest('hex') });
   } catch { throw unavailable('browser'); } finally { await file.close(); }
 }
-function decodePackagedIdentity(layout: PackagedLayout, metadata: PhysicalJson, stateDirectory: string): PackagedIdentity {
+function decodePackagedIdentity(layout: PackagedLayout, metadata: PhysicalJson, stateDirectory: string, predecessor: boolean): PackagedIdentity {
   const value = metadata.value as Record<string, unknown>;
   const host = value?.host as Record<string, unknown>;
   const component = { ...(value?.component as object), stateDirectory };
-  if (!value || value.format !== 1 || !validator('wire.ComponentInfo')(component) ||
+  if (!value || value.format !== 1 || !validator('wire.StoredComponentInfo')(component) ||
+      (component.contract !== 2 && (!predecessor || layout.scope !== 'installed')) ||
       component.build !== layout.build || !digest(value.sourceDigest) || !host ||
       Object.keys(host).sort().join(',') !== 'compileDigest,layout,productDigest' || host.layout !== 1 ||
       !digest(host.compileDigest) || !digest(host.productDigest)) throw unavailable('browser');
@@ -71,14 +72,14 @@ function decodePackagedIdentity(layout: PackagedLayout, metadata: PhysicalJson, 
     compileDigest: host.compileDigest, productDigest: host.productDigest, metadataDigest: metadata.digest });
 }
 export async function readPackagedIdentity(selection: BuildSelection, payload: string,
-  stateDirectory: string, deadline = Infinity): Promise<PackagedIdentity> {
+  stateDirectory: string, deadline = Infinity, predecessor = false): Promise<PackagedIdentity> {
   const layout = selectedLayout(selection, payload);
   for (const path of [layout.buildRoot, layout.bundle, layout.payload]) {
     if (deadline !== Infinity) assertBudget(deadline);
     if (await realpath(path) !== path) throw unavailable('browser');
   }
   const metadata = await physicalJson(join(payload, 'metadata.json'), 1048576, deadline);
-  return decodePackagedIdentity(layout, metadata, stateDirectory);
+  return decodePackagedIdentity(layout, metadata, stateDirectory, predecessor);
 }
 
 export interface HostPolicy {
@@ -104,6 +105,19 @@ const maintenanceHostReceipts = new WeakSet<object>();
 export function assertVerifiedMaintenanceHost(value: VerifiedMaintenanceHost): void {
   if (!maintenanceHostReceipts.has(value)) throw unavailable('browser');
   assertMaintenanceCustody(value.custody); value.root.assert();
+}
+// Historical proofs carry no current host or maintenance authority.
+const predecessorHosts = new WeakSet<object>();
+/** Exit readers may reuse an ordinary current proof, but an old package is never registered
+ * in the startup or close authority maps. Reverify its signed files at each evidence boundary. */
+export async function assertExitPackage(host: VerifiedHost, deadline: number, snapshot: boolean): Promise<void> {
+  if (predecessorHosts.has(host)) { await host.assertTrusted(deadline); return; }
+  if (snapshot) await assertHostStartupSnapshot(host, deadline);
+  else await assertHostStartupContinuity(host, deadline, deadline);
+}
+export function assertPredecessorMetadata(host: VerifiedHost, deadline: number): void {
+  if (!predecessorHosts.has(host)) return assertVerifiedHostMetadata(host, deadline);
+  assertBudget(deadline);
 }
 const verifiedHosts = new WeakSet<object>();
 const armedHosts = new WeakMap<VerifiedHost, import('./custody.js').HostCustody>();
@@ -364,9 +378,13 @@ export async function verifyMaintenancePackagedHost(selection: BuildSelection, p
   const result: VerifiedMaintenanceHost = Object.freeze({ ...host, custody, root });
   maintenanceHostReceipts.add(result); assertVerifiedMaintenanceHost(result); return result;
 }
+/** Exit evidence only: authenticates the installed predecessor under its original signature and guard. */
+export function verifyPredecessorPackage(selection: BuildSelection, payload: string, deadline: number, startup: boolean): Promise<VerifiedHost> {
+  return verifySelectedHost(selection, payload, deadline, undefined, undefined, startup, undefined, true);
+}
 async function verifySelectedHost(selection: BuildSelection, payload: string, deadline: number,
   bootstrapSigned?: SignedBundle, observation?: HostVerificationObservation, ordinaryOpen = false,
-  maintenance?: Readonly<{ custody: MaintenanceCustody; root: MaintenanceStateRoot }>): Promise<VerifiedHost> {
+  maintenance?: Readonly<{ custody: MaintenanceCustody; root: MaintenanceStateRoot }>, predecessor = false): Promise<VerifiedHost> {
   noteHostVerification(observation, 'signed-bundle');
   assertBudget(deadline);
   const layout = selectedLayout(selection, payload);
@@ -376,6 +394,7 @@ async function verifySelectedHost(selection: BuildSelection, payload: string, de
         selection.guard !== maintenance.custody.newBuild.path ||
         (layout.scope === 'installed') !== (maintenance.custody.facts.scope === 'installed')) throw unavailable('browser');
   }
+  if (predecessor && (layout.scope !== 'installed' || layout.build !== '5e' || maintenance || bootstrapSigned)) throw unavailable('browser');
   const image = installedImagePath(layout);
   const manifestURL = new URL('../native/manifest.js', import.meta.url).href;
   const manifests = await import(manifestURL) as typeof import('../native/manifest.js');
@@ -402,7 +421,8 @@ async function verifySelectedHost(selection: BuildSelection, payload: string, de
   const rawPolicy = await physicalJson(policyFile, 1048576, deadline), policy = readPolicy(rawPolicy.value, layout);
   if (maintenance && (policy.stateRoot !== maintenance.root.path || rawPolicy.digest !== maintenance.root.policySha256 ||
       rawPolicy.digest !== maintenance.custody.facts.hostPolicySha256)) throw unavailable('browser');
-  const identity = await readPackagedIdentity(selection, payload, policy.stateRoot, deadline);
+  const identity = await readPackagedIdentity(selection, payload, policy.stateRoot, deadline, predecessor);
+  if (predecessor && identity.component.contract !== 1) throw unavailable('browser');
   const compatibility = await physicalJson(join(layout.bundle, 'Contents/Resources/native-compatibility.json'), 1048576, deadline);
   const manifest = signed.manifest;
   const publisher = (image ? manifests.productionPublisher : manifests.publisher).bundleIdentifier;
@@ -456,7 +476,7 @@ async function verifySelectedHost(selection: BuildSelection, payload: string, de
   });
   async function verifyTrusted(limit: number, originalStartupCutoff?: number, retainedFor?: 'startup' | 'close',
     retainStartupBytes = false): Promise<void> {
-    if (!(maintenance ? maintenanceHosts.has(result) : verifiedHosts.has(result))) throw unavailable('browser');
+    if (!(maintenance ? maintenanceHosts.has(result) : predecessor ? predecessorHosts.has(result) : verifiedHosts.has(result))) throw unavailable('browser');
     const custody = armedHosts.get(result);
     const closing = retainedFor === 'close' ? custody?.instance.record : undefined;
     let observeReady = false;
@@ -527,16 +547,16 @@ async function verifySelectedHost(selection: BuildSelection, payload: string, de
       throw error;
     }
   }
-  if (!maintenance) {
+  if (!maintenance && !predecessor) {
     startupTrustChecks.set(result, (limit, cutoff) => verifyTrusted(limit, cutoff, 'startup'));
     startupSnapshotChecks.set(result, limit => verifyTrusted(limit, undefined, undefined, true));
     closeTrustChecks.set(result, limit => verifyTrusted(limit, undefined, 'close'));
   }
   noteHostVerification(observation, 'initial-verified-host');
-  assertBudget(deadline); (maintenance ? maintenanceHosts : verifiedHosts).add(result);
+  assertBudget(deadline); (maintenance ? maintenanceHosts : predecessor ? predecessorHosts : verifiedHosts).add(result);
   // The installed bootstrap already authenticated this exact read-only bundle.
   // Keep its storage and guard current here without rescanning before custody.
-  if (ordinaryOpen || (bootstrapSigned !== undefined && image !== undefined))
+  if (!predecessor && (ordinaryOpen || (bootstrapSigned !== undefined && image !== undefined)))
     await assertHostStartupContinuity(result, deadline, deadline);
   else await result.assertTrusted(deadline);
   return result;
@@ -557,7 +577,7 @@ export async function readPackagedComponentInfo(payload: string, deadline = perf
   }
   const policyFile = join(layout.bundle, 'Contents/Resources/host-policy.json');
   const rawPolicy = await physicalJson(policyFile, 16383, deadline), policy = readPolicy(rawPolicy.value, layout);
-  const identity = decodePackagedIdentity(layout, metadata, policy.stateRoot);
+  const identity = decodePackagedIdentity(layout, metadata, policy.stateRoot, false);
   if (policy.build !== layout.build || policy.buildRoot !== layout.buildRoot || policy.metadataDigest !== metadata.digest ||
       policy.sourceDigest !== identity.sourceDigest || policy.productDigest !== identity.productDigest) throw unavailable('browser');
   // Correlate final fixed package bytes. Canonical stateRoot is reported as

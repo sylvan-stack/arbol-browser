@@ -13,7 +13,8 @@ import { assertProfile, assertProfileSync, readJson, writeNewFile, type ProfileS
 import { ownerLock, type OwnerLease } from '../profiles/locking.js';
 import type { HeldLock, PlatformPort, ProcessIdentity } from './platform.js';
 
-export type RuntimeRecord = Readonly<Contract<'wire.RuntimeRecord'>>;
+/** A stored record can describe signed predecessor evidence, never a compatible live endpoint. */
+export type RuntimeRecord = Readonly<Contract<'wire.StoredRuntimeRecord'>>;
 export const now = (): number => performance.now();
 export const token = (prefix: string): string => `${prefix}_${randomBytes(16).toString('base64url')}`;
 export const startupDeadline = (): number => now() + 60000;
@@ -34,7 +35,9 @@ export function recordedHolder(pid: number, startId: string, platform: PlatformP
 }
 export function originalAlive(record: RuntimeRecord, platform: PlatformPort): boolean {
   const observed = recordedHolder(record.pid, record.processStartId, platform);
-  return observed !== null && sameProcess(observed, recordProcess(record));
+  const alive = observed !== null && sameProcess(observed, recordProcess(record));
+  if (alive && record.contract !== 2) throw profileUnavailable(); // An older live instance must exit through its own Build.
+  return alive;
 }
 export interface RuntimeLocation {
   readonly profile: ProfileSnapshot; readonly parent: string; readonly leaf: string; readonly hash: string;
@@ -114,7 +117,7 @@ export async function readRuntime(location: RuntimeLocation): Promise<RuntimeRec
   await location.assert();
   if (!await statOrAbsent(location.record)) return undefined;
   const { value } = await readJson(location.record, 16384);
-  if (!validator('wire.RuntimeRecord')(value) || value.profile !== location.profile.record.id ||
+  if (!validator('wire.StoredRuntimeRecord')(value) || value.profile !== location.profile.record.id ||
       value.profileInstance !== location.profile.record.instance || value.profilePathHash !== location.hash ||
       value.agentSocket !== location.agent || value.managementSocket !== location.management) throw profileUnavailable();
   await location.assert(); return Object.freeze({ ...value });
@@ -183,7 +186,7 @@ export async function acquireInstance(profile: ProfileSnapshot, platform: Platfo
     const record: RuntimeRecord = Object.freeze({ wire: 1, profile: profile.record.id,
       profileInstance: profile.record.instance, profilePathHash: location.hash, instance: token('ins'),
       nonce: randomBytes(32).toString('base64url'), pid: own.pid, processStartId: own.startId,
-      build, contract: 1, phase: 'starting', agentSocket: location.agent, managementSocket: location.management });
+      build, contract: 2, phase: 'starting', agentSocket: location.agent, managementSocket: location.management });
     let current = previous;
     const publish = async (next: RuntimeRecord) => {
       await owner.assert(); await unchanged(location, current);

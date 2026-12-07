@@ -1,13 +1,13 @@
 import type { ActionTarget } from './admission.js';
 import { staleSnapshot } from '../host/authority.js';
-import { BrowserFailure, ForegroundWorkRequired } from '../contracts/errors.js';
+import { BrowserFailure, PageInputRefusal } from '../contracts/errors.js';
+import { isNativePicker } from '../content/sensitive.js';
 
 export type TargetUse = 'click' | 'key' | 'type' | 'scroll' | 'drag';
 export interface TargetPoint { readonly x: number; readonly y: number }
-const nativePickerTypes = new Set(['file', 'color', 'date', 'datetime-local', 'month', 'time', 'week']);
 function unsuitable(): never {
   throw new BrowserFailure({ code: 'request_refused', message: 'The original target cannot accept this operation.', retryable: true,
-    remedy: 'Inspect current page state or use Take control.' });
+    remedy: 'Inspect the current page and choose a suitable target.' });
 }
 /** Classification and the original reference signature precede AX suitability.
  * AX values/names are never returned, retained or used as replacement keys. */
@@ -16,9 +16,8 @@ export async function suitable(target: ActionTarget, use: TargetUse): Promise<vo
   const { readiness, fields } = target.inspection;
   const classified = await fields.classify(target.frame, target.guard); target.guard();
   const field = classified.nodes.get(target.backend);
-  if (field?.sensitive) throw new ForegroundWorkRequired('tab');
-  if (!field || field.unavailable || field.signature.length !== 64) unsuitable();
-  if (use === 'type' && !field.editable) unsuitable();
+  if (!classified.accessible || !field || field.unavailable || field.signature.length !== 64) unsuitable();
+  if (field.sensitive) throw new PageInputRefusal('password');
   // Native pickers use separate engine surfaces outside the permission callback.
   const described = await readiness.inspect(target.frame, target.guard, 'DOM.describeNode', { backendNodeId: target.backend, depth: 0 }) as {
     node?: { backendNodeId?: number; nodeType?: number; localName?: string; attributes?: string[] } };
@@ -31,10 +30,10 @@ export async function suitable(target: ActionTarget, use: TargetUse): Promise<vo
     const name = attributes[i]!.toLowerCase(), value = attributes[i + 1]!.toLowerCase();
     if (name === 'disabled' || name === 'inert' || (name === 'aria-disabled' && value === 'true') ||
         (use === 'type' && name === 'readonly')) unsuitable();
-    if (name === 'type' && described.node.localName === 'input' && nativePickerTypes.has(value) &&
-        (value === 'file' || use === 'click' || use === 'key')) opensNativePicker = true;
+    if (name === 'type' && isNativePicker(described.node.localName ?? '', value)) opensNativePicker = true;
   }
-  if (opensNativePicker) throw new ForegroundWorkRequired('tab');
+  if (opensNativePicker) throw new PageInputRefusal('native_picker');
+  if (use === 'type' && !field.editable) unsuitable();
   const ax = await readiness.inspect(target.frame, target.guard, 'Accessibility.getPartialAXTree',
     { backendNodeId: target.backend, fetchRelatives: false }) as { nodes?: { backendDOMNodeId?: number; ignored?: boolean;
       role?: { value?: string }; properties?: { name: string; value: { value?: unknown } }[] }[] };

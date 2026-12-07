@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { BrowserFailure } from '../contracts/errors.js';
+import { BrowserFailure, PageInputRefusal } from '../contracts/errors.js';
+import { publicURL } from './url.js';
 import type { HostDocument } from '../host/documents.js';
 import type { InspectionFrame, PageReadiness } from '../host/readiness.js';
 import { staleSnapshot } from '../host/authority.js';
@@ -9,7 +10,7 @@ import type { OriginalNode } from './references.js';
 /** Recognized by identity in the queue/delivery layers, never by provider text. */
 export class ClassifiedGeometryRefusal extends BrowserFailure {
   constructor() { super({ code: 'request_refused', message: 'Safe classified content is unavailable.', retryable: true,
-    remedy: 'Use Take control to inspect this page privately.' }); }
+    remedy: 'Inspect the page directly in the same Browser tab.' }); }
 }
 export function classifiedRefusal(): ClassifiedGeometryRefusal { return new ClassifiedGeometryRefusal(); }
 const fingerprint = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -25,6 +26,7 @@ export interface DOMField {
   readonly parent: number;
   readonly tag: string;
   readonly editable: boolean;
+  readonly nativePicker: boolean;
   readonly sensitive: boolean;
   readonly unavailable: boolean;
   readonly signature: string;
@@ -62,8 +64,32 @@ function text(value: unknown, limit: number): string {
   if (typeof value !== 'string') return '';
   return Array.from(value.replace(/[\u0000\uD800-\uDFFF]/gu, '')).slice(0, limit).join('');
 }
+const nativePickerTypes = new Set(['file', 'color', 'date', 'datetime-local', 'month', 'time', 'week']);
+export function isNativePicker(tag: string, type: string): boolean { return tag.toUpperCase() === 'INPUT' && nativePickerTypes.has(type); }
+/** Chromium may display the address (sometimes without its scheme) as the title of
+ * an untitled page. Never put its private components back into a result via that fallback. */
+export function publicPageContext(address: string, rawTitle: string): { url: string; title: string } {
+  // Bound work on site-provided strings before parsing or normalizing them. An overlong
+  // title cannot be trusted to remain distinguishable from an abbreviated address.
+  const url = address.length <= 2 * 8192 ? publicURL(address) : '';
+  if (!url) return { url, title: '' };
+  let title = (rawTitle.length <= 2 * 8192 ? rawTitle : '').replace(/[\s\p{Z}]+/gu, ' ').replace(/[\p{Cc}\p{Cf}\p{Cs}]/gu, '').trim();
+  if (!title || title === address || /^[a-z][a-z\d+.-]*:\S|^\/|^[^\s/?#]+[.@:][^\s/?#]*[/?#]/i.test(title)) title = url;
+  else if (address !== url) {
+    // Also cover abbreviated/decoded URL displays, including a path or basename without the origin.
+    const parsed = URL.parse(address);
+    const decode = (s: string) => { try { return decodeURIComponent(s); } catch { return s; } };
+    if (!parsed || /[/?#@\\]/u.test(title) || parsed.searchParams.size > 128 || title.length > 1024) title = url;
+    else {
+      const privateParts = [parsed.username, parsed.password, parsed.hash.slice(1), ...parsed.searchParams.keys(), ...parsed.searchParams.values(),
+        ...(parsed.pathname !== URL.parse(url)?.pathname ? parsed.pathname.split('/') : [])];
+      if (privateParts.some(part => part && (title.includes(part) || title.includes(decode(part))))) title = url;
+    }
+  }
+  return { url, title: [...title].slice(0, 512).join('') };
+}
 /** No ordinary-page text scanning: this guarantee covers classified DOM
- * authentication fields and user-mode privacy, not arbitrary prose secrets. */
+ * authentication fields, not arbitrary prose secrets. */
 export class SensitiveFields {
   constructor(readonly readiness: PageReadiness, readonly known: HostSecretFields) {}
   /** Every phase captures each actual session only once, charging all raw
@@ -208,7 +234,7 @@ export class SensitiveFields {
         (tag === 'TEXTAREA' || (tag === 'INPUT' && !['button', 'submit', 'reset', 'hidden', 'checkbox', 'radio', 'file', 'image'].includes(type)) ||
           ['true', '', 'plaintext-only'].includes(attrs.get('contenteditable') ?? 'false'));
       const relevant = ['type', 'autocomplete', 'role', 'contenteditable', 'disabled', 'readonly', 'aria-disabled', 'aria-expanded', 'aria-checked', 'aria-selected'];
-      nodes.set(backend, Object.freeze({ backend, parent: parent?.backend ?? 0, tag, editable, sensitive, unavailable,
+      nodes.set(backend, Object.freeze({ backend, parent: parent?.backend ?? 0, tag, editable, nativePicker: isNativePicker(tag, type), sensitive, unavailable,
         signature: fingerprint([backend, parent?.signature, tag, relevant.map(name => [name, attrs.get(name)]), sensitive, unavailable]) }));
     }
     // Validated parents precede children. One reverse pass propagates all
@@ -225,7 +251,8 @@ export class SensitiveFields {
       if (!Number.isSafeInteger(node) || node < 0 || node >= backends.length || !bounds || bounds.length !== 4 ||
           !bounds.every(Number.isFinite)) throw classifiedRefusal();
     }
-    return Object.freeze({ frame, nodes, aggregates, address: string(document.documentURL), title: text(string(document.title, true), 512),
+    const context = publicPageContext(string(document.documentURL), string(document.title, true));
+    return Object.freeze({ frame, nodes, aggregates, address: context.url, title: context.title,
       accessible: false, lineage: '',
       signature: fingerprint([[...nodes.values()].map(node => [node.backend, node.signature]), layout.nodeIndex, layout.bounds]) });
   }
@@ -250,7 +277,11 @@ export class SensitiveFields {
     const secretName = sources?.some(source => [...(source.relatedNodes ?? []), ...(source.attributeValue?.relatedNodes ?? [])]
       .some(related => related.backendDOMNodeId !== undefined && (!dom.nodes.has(related.backendDOMNodeId) || dom.nodes.get(related.backendDOMNodeId)?.sensitive || dom.nodes.get(related.backendDOMNodeId)?.unavailable)));
     if (!secretName && !dom.aggregates.has(field.backend)) {
-      if (typeof node.name?.value === 'string') value.name = text(node.name.value, 4096);
+      if (typeof node.name?.value === 'string') {
+        // The root AX name can be the browser's display title, including its address fallback.
+        value.name = field.tag === '#DOCUMENT' && (role === 'RootWebArea' || role === 'WebArea')
+          ? dom.title : text(node.name.value, 4096);
+      }
       if (typeof node.value?.value === 'string') {
         value.value = text(node.value.value, 4096);
         if (Array.from(node.value.value).length > 4096) state.valueTruncated = true;
@@ -259,15 +290,21 @@ export class SensitiveFields {
     const signature = fingerprint([dom.lineage, field.signature, role, value.name, state]);
     return { value, original: Object.freeze({ frame: dom.frame, backend: field.backend, signature, editable: field.editable }) };
   }
-  async original(node: OriginalNode, guard: () => void): Promise<OriginalNode> {
+  async original(node: OriginalNode, guard: () => void, forAction = false): Promise<OriginalNode> {
     const frames: InspectionFrame[] = []; let frame: InspectionFrame | undefined = node.frame;
     while (frame) { if (frames.length >= 32) throw staleSnapshot(); frames.unshift(frame); frame = frame.parent; }
     return this.bracket(frames, guard, async check => {
       const epoch = this.readiness.observation(node.frame.receipt).epoch;
       const phase = await this.classifyFrames(frames, guard), dom = phase.get(node.frame)!;
       const field = dom.nodes.get(node.backend);
-      if (!dom.accessible || !field || field.sensitive || field.unavailable) throw staleSnapshot();
+      if (!dom.accessible || !field || field.unavailable) throw staleSnapshot();
       await check();
+      if (field.sensitive || (forAction && field.nativePicker)) {
+        // No sensitive node gets a reference. An original can become a password field, or
+        // be a non-editable picker: stop before fetching its value or attempting any input.
+        if (!forAction || this.readiness.observation(node.frame.receipt).epoch !== epoch) throw staleSnapshot();
+        throw new PageInputRefusal(field.sensitive ? 'password' : 'native_picker');
+      }
       const described = await this.readiness.inspect(node.frame, guard, 'DOM.describeNode',
         { backendNodeId: node.backend, depth: 0 }) as { node?: { backendNodeId?: number } };
       if (described.node?.backendNodeId !== node.backend) throw staleSnapshot();

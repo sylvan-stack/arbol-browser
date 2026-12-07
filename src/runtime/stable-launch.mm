@@ -365,7 +365,7 @@ int launch(int argc, const char* argv[], double deadline) {
     uint64_t contract=0,profile=0;
     if (!arbol_attempt::keys(component,@[@"name",@"version",@"build",@"contract",@"profileFormat"]) ||
         ![component[@"name"] isEqual:@"arbol-browser"] || ![component[@"build"] isEqual:build] ||
-        !arbol_attempt::uintNumber(component[@"contract"],contract) || contract!=1 ||
+        !arbol_attempt::uintNumber(component[@"contract"],contract) || contract!=2 ||
         !arbol_attempt::uintNumber(component[@"profileFormat"],profile) || profile!=2 || !metadata.current()) return 4;
   }
   NSDictionary* parent = arbol_attempt::processRecord(getpid());
