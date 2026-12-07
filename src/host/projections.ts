@@ -3,8 +3,12 @@ import { validator } from '../contracts/schema.js';
 import { unavailable } from '../contracts/errors.js';
 import { assertTabRegistry, type TabRegistry, type TabState } from './tabs.js';
 
+/** A label is display text on one line. Format characters go first, then every run of spaces,
+ * line breaks and Unicode separators becomes one space, so that a label can neither break
+ * its line nor fill it with blank width (BRW-D58). */
 export function clientLabel(value: string): string {
-  return [...value.replace(/[\p{Cc}\p{Cf}]/gu, '')].slice(0, 80).join('').trim() || 'Agent';
+  const plain = value.replace(/\p{Cf}/gu, '').replace(/[\s\p{Z}]+/gu, ' ').replace(/\p{Cc}/gu, '');
+  return [...plain].slice(0, 80).join('').trim() || 'Agent';
 }
 /** Shell receives host facts, not private native handles or arbitrary record properties. */
 export function projectShellTab(value: TabState, connected: (client: string) => boolean): TabState {
