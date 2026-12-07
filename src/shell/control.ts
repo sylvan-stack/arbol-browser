@@ -41,7 +41,8 @@ function updateProfileControls(): void {
   profileList.setAttribute('aria-busy', String(changingProfile));
 }
 function renderProfiles(): void {
-  if (!openingProfileKey && profileStatus.parentElement !== profileStatusHome) element('state').after(profileStatus);
+  // Outside a card the profile message stands below Take control, where it cannot move the button.
+  if (!openingProfileKey && profileStatus.parentElement !== profileStatusHome) button('take').after(profileStatus);
   const entries = profiles?.profiles ?? [];
   if (!entries.length) return;
   const keys = new Set(entries.map(entry => entry.id + ':' + entry.instance));
@@ -262,8 +263,12 @@ function render() {
   if (state?.attachments.some(entry => entry.id === chosen)) client.value = chosen;
   client.disabled = !idleRequest || !state?.attachments.length;
   // Three facts that stay apart: who controls the tab, whether its page is available, whether input is ready.
-  fact('owner', !tab ? 'No open tabs' : tab.handoff === 'taking' ? 'Taking control…' :
-    tab.controller.kind === 'agent' ? tab.controller.label + ' controls this tab' : 'Private');
+  // The label has a line of its own to be cut on. The words after it are fixed and never cut (BRW-D58).
+  const agent = tab && tab.handoff !== 'taking' && tab.controller.kind === 'agent' ? tab.controller : undefined;
+  fact('agent-label', agent?.label ?? '');
+  if (element('agent-label').title !== (agent?.label ?? '')) element('agent-label').title = agent?.label ?? '';
+  fact('owner-text', !tab ? 'No open tabs' : tab.handoff === 'taking' ? 'Taking control…' :
+    agent ? 'controls this tab' : 'Private');
   fact('availability', tab ? 'Page ' + tab.pageAvailability : '');
   element('availability').classList.toggle('warning', !!tab && tab.pageAvailability !== 'ready');
   fact('input', !tab ? '' : tab.inputReady ? 'Input ready' : 'Input unavailable');

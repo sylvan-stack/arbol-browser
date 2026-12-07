@@ -60,7 +60,11 @@ body { margin: 0; overflow: hidden; }
   border-top: 1px solid var(--border);
 }
 .facts { display: flex; flex-wrap: wrap; gap: 2px 10px; margin: 0 4px; color: var(--muted); overflow-wrap: anywhere; }
-.facts strong { flex-basis: 100%; color: var(--text); font-weight: 600; }
+.facts strong { flex-basis: 100%; min-width: 0; color: var(--text); font-weight: 600; }
+/* An agent's label takes one line and ends in an ellipsis. The words after it stay whole, beside it or below it. */
+#agent-label { display: inline-block; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; vertical-align: bottom; }
+#agent-label:empty { display: none; }
+#owner-text { white-space: nowrap; }
 .facts .warning { color: var(--warning); }
 .facts :empty { display: none; }
 .primary { width: 100%; min-height: 30px; background: var(--accent); color: var(--action-ink); font-weight: 600; }
