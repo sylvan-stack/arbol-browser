@@ -30,21 +30,27 @@
         <div id="tabs" class="tabs" role="group" aria-label="Open tabs"></div>
       </nav>
     </div>
+    <div id="activity-announcement" class="announced" role="status" aria-atomic="true"></div>
+    <div id="closing-announcements" class="announced" role="status" aria-live="polite" aria-relevant="additions" aria-atomic="false"></div>
     <div class="tab-state">
+      <div id="activity"><strong><bdi id="agent-name"></bdi> <span id="agent-words"></span></strong></div>
       <div id="state" class="facts" role="status" aria-live="polite">
         <strong id="empty"></strong>
         <span id="availability"></span>
         <span id="input"></span>
         <span id="status"></span>
       </div>
-      <p id="profile-status" role="status" aria-live="polite"></p>
-      <p id="problem" role="alert"></p>
-      <div id="recovery" hidden>
-        <button id="recover">Recover page</button>
-        <div id="recovery-confirmation" role="group" aria-label="Confirm recovery" hidden>
-          <p>Recovery discards unsaved page state. Interrupted actions will not be replayed.</p>
-          <button id="recover-cancel">Keep page</button>
-          <button id="recover-confirm">Recover and discard page state</button>
+      <button id="keep" class="keep" hidden>Leave tab open</button>
+      <div class="messages">
+        <p id="profile-status" role="status" aria-live="polite"></p>
+        <p id="problem" role="alert"></p>
+        <div id="recovery" hidden>
+          <button id="recover">Recover page</button>
+          <div id="recovery-confirmation" role="group" aria-label="Confirm recovery" hidden>
+            <p>Recovery discards unsaved page state. Interrupted actions will not be replayed.</p>
+            <button id="recover-cancel">Keep page</button>
+            <button id="recover-confirm">Recover and discard page state</button>
+          </div>
         </div>
       </div>
     </div>

@@ -122,7 +122,7 @@ h1 { margin: 0; font-size: 13px; }
 .tabs > :nth-child(5) { --tab-color: #9fa0e8; }
 .tabs > :nth-child(6) { --tab-color: #d59ac5; }
 .tabs > :nth-child(7) { --tab-color: #de9c83; }
-.tab-row:nth-child(even) .tab, .inactive-tabs .tab:nth-child(even) {
+.tab-row:nth-child(even) .tab {
   background: color-mix(in srgb, var(--profile-color) 10%, var(--panel));
 }
 button, input {
@@ -148,3 +148,27 @@ p { margin: 6px 4px; color: var(--muted); overflow-wrap: anywhere; }
 p:empty { display: none; }
 #problem { color: var(--failure); }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+
+/* The indicator stays inside the toolbar: its appearance must not resize the page view. */
+.toolbar.agent { position: relative; }
+.toolbar.agent::after { content: ''; position: absolute; inset: auto 0 -1px; height: 2px; pointer-events: none; background: var(--accent); animation: agent-at-work 2.4s ease-in-out infinite; }
+.tab-row { flex-wrap: wrap; }
+.tab-row.agent { background: color-mix(in srgb, var(--accent) 18%, var(--panel)); }
+.tab-row.agent:has([aria-current='page']) { background: color-mix(in srgb, var(--accent) 18%, var(--inset)); }
+.tab-row.agent .tab { background: transparent; }
+.tab-row.agent .tab::before { width: 8px; height: 8px; margin-inline: -2px; border-radius: 50%; background: var(--accent); animation: agent-at-work 2.4s ease-in-out infinite; }
+@keyframes agent-at-work { 50% { opacity: .5; } }
+@media (prefers-reduced-motion: reduce) { .toolbar.agent::after, .tab-row.agent .tab::before { animation: none; } }
+.closing { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; flex-basis: 100%; padding: 0 4px 4px; }
+.closing span { padding-inline-start: 14px; font-weight: 600; }
+.keep { min-height: 30px; background: var(--accent); color: var(--action-ink); font-weight: 600; }
+button.keep:hover:enabled { background: color-mix(in srgb, var(--accent) 88%, var(--text)); }
+.keep:focus-visible { outline-offset: 1px; }
+.closing .keep { min-height: 26px; padding-block: 2px; }
+#activity { margin: 0 4px; }
+#activity:has(#agent-name:empty) { display: none; }
+#activity strong { font-weight: 600; }
+#agent-name { display: inline-block; max-width: 100%; overflow: hidden; vertical-align: bottom; white-space: nowrap; text-overflow: ellipsis; }
+.announced { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.messages { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-height: 0; overflow-y: auto; }
+.messages:not(:has(p:not(:empty), #recovery:not([hidden]))) { display: none; }
