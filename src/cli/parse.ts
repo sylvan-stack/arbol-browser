@@ -1,4 +1,4 @@
-import { invalidInput } from '../contracts/errors.js';
+import { BrowserFailure, invalidInput } from '../contracts/errors.js';
 import { validator } from '../contracts/schema.js';
 import { isSeqoyaProvider, seqoyaDestinations, type SeqoyaProvider } from '../runtime/seqoya-wire.js';
 
@@ -87,7 +87,10 @@ export function parse(args: readonly string[]): Command {
     return { kind: 'close', profile };
   }
   if (command === 'agent' && words.length === 1) {
-    if (options.get('--contract') !== '1') throw invalidInput();
+    const contract = options.get('--contract');
+    if (contract === '1') throw new BrowserFailure({ code: 'unsupported',
+      message: 'This Browser offers contract 2.', retryable: false }, 2);
+    if (contract !== '2') throw invalidInput();
     if (options.has('--describe')) {
       allowed('--contract', '--describe');
       return { kind: 'agent-describe' };
