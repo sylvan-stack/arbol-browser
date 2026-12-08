@@ -1,5 +1,5 @@
 import type { Contract } from '../contracts/generated.js';
-import type { ProfileNavigationRequest, ProfileNavigationState } from '../host/profile-navigation.js';
+import type { ProfileNavigationEntry, ProfileNavigationRequest, ProfileNavigationState } from '../host/profile-navigation.js';
 type State = Contract<'browser.ShellEvent'>;
 type Request = Contract<'browser.ShellRequest'>;
 /** The bridge adds the envelope here; keep each method paired with its own parameters. */
@@ -22,7 +22,7 @@ const requests = new Set<string>();
 const profileList = element('profile-list'), tabList = element('tabs');
 const profileStatus = element('profile-status'), alert = element('problem');
 let profiles: ProfileNavigationState | undefined, changingProfile = false, refreshingProfiles = false, profileRevision = 0;
-let openingProfileKey = '';
+let openingProfileKey = '', refreshOwed = false;
 
 function profileLabel(id: string): string {
   if (id === 'default') return 'Default';
@@ -84,8 +84,16 @@ function updateProfileControls(): void {
 function renderProfiles(): void {
   // Once the card has finished opening, return its message to the foot of the sidebar.
   if (!openingProfileKey && profileStatus.parentElement !== alert.parentElement) alert.before(profileStatus);
-  const entries = profiles?.profiles ?? [];
-  if (!entries.length) return;
+  // Live members supply the rows now; the slower catalogue supplies names and offline cards.
+  // Never apply a previous instance's metadata to a new profile with the same id.
+  const members = new Map(state?.profileTabs?.map(member => [member.id, member]));
+  const entries: ProfileNavigationEntry[] = (profiles?.profiles ?? []).map(entry => {
+    const member = members.get(entry.id);
+    if (!member) return entry;
+    members.delete(entry.id);
+    return { id: member.id, instance: member.instance, ...(entry.instance === member.instance && entry.label ? { label: entry.label } : {}) };
+  });
+  entries.push(...members.values());
   const keys = new Set(entries.map(entry => entry.id + ':' + entry.instance));
   const chrome = new Map(state?.profileTabs?.map(profile => [profile.id + ':' + profile.instance, profile.tabs]));
   const existing = new Map<string, HTMLElement>();
@@ -98,7 +106,7 @@ function renderProfiles(): void {
   let next = profileList.firstElementChild;
   for (const [index, entry] of entries.entries()) {
     const key = entry.id + ':' + entry.instance;
-    const active = entry.id === profiles?.current;
+    const active = entry.id === (state?.profile ?? profiles?.current);
     const opening = key === openingProfileKey;
     const name = entry.label ?? profileLabel(entry.id);
     const row = existing.get(key) ?? document.createElement('div');
@@ -150,13 +158,15 @@ function renderProfiles(): void {
     if (row !== next) profileList.insertBefore(row, next);
     next = row.nextElementSibling;
   }
+  if (!tabList.isConnected) profileList.after(tabList);
   if (document.hasFocus() && focused && focused !== document.activeElement && profileList.contains(focused))
     focused.focus({ preventScroll: true });
 }
 async function profileAction(request: ProfileNavigationRequest): Promise<void> {
   if (request.method === 'create') return;
   const listing = request.method === 'list';
-  if (changingProfile || (listing && refreshingProfiles) || state?.profileNavigationReady !== true) return;
+  if (state?.profileNavigationReady !== true) return;
+  if (changingProfile || (listing && refreshingProfiles)) { if (listing) refreshOwed = true; return; }
   const revision = listing ? profileRevision : ++profileRevision;
   if (listing) refreshingProfiles = true;
   else {
@@ -171,13 +181,21 @@ async function profileAction(request: ProfileNavigationRequest): Promise<void> {
   if (!listing || !profiles)
     profileStatus.textContent = request.method === 'open' ? openingProfileKey ? 'Opening profile…' : '' : 'Loading profiles…';
   try {
+    if (request.method === 'open' && !profiles?.profiles.some(entry =>
+      entry.id === request.profile && entry.instance === request.instance && !entry.unavailable)) {
+      // A click can precede the catalogue refresh too. Use its ordinary validated open path;
+      // only Keep routes directly to the live member without a switch or a catalogue read.
+      const fresh = await api.profiles({ method: 'list' });
+      if (!fresh || 'error' in fresh) { profileStatus.textContent = fresh?.error ?? ''; return; }
+      profiles = fresh; render();
+    }
     const result = await api.profiles(request);
     if (revision !== profileRevision) return;
     if (!result) { profileStatus.textContent = ''; return; }
     if ('error' in result) { profileStatus.textContent = result.error; return; }
     if (JSON.stringify(result) !== JSON.stringify(profiles)) {
       profiles = result;
-      renderProfiles();
+      render();
     }
     profileStatus.textContent = '';
   } catch {
@@ -193,6 +211,7 @@ async function profileAction(request: ProfileNavigationRequest): Promise<void> {
       }
     }
     updateProfileControls();
+    if (refreshOwed && !changingProfile && !refreshingProfiles) { refreshOwed = false; void profileAction({ method: 'list' }); }
   }
 }
 const current = () => state?.tabs.find(tab => tab.tab === selected);
@@ -205,7 +224,9 @@ function accept(value: State, snapshot = false) {
   newestRevision = Math.max(newestRevision, value.revision);
   if (state && value.revision <= state.revision) { if (snapshot && value.revision === state.revision) synchronized = state.revision >= newestRevision; render(); return; }
   if (!snapshot && state && value.revision !== state.revision + 1) { synchronized = false; render(); void resync(); return; }
-  const canLoadProfiles = value.profileNavigationReady && !state?.profileNavigationReady;
+  const before = state?.profileTabs, after = value.profileTabs;
+  const refreshCatalogue = value.profileNavigationReady && (!state?.profileNavigationReady || before?.length !== after?.length ||
+    after?.some((member, i) => member.id !== before?.[i]?.id || member.instance !== before?.[i]?.instance));
   state = value; synchronized = value.revision >= newestRevision;
   const front = value.tabs[0]; // authoritative versioned native selection, never a reply
   if (!front || front.tab !== selected || front.pageAvailability === 'ready') recoveryTab = '';
@@ -213,7 +234,7 @@ function accept(value: State, snapshot = false) {
   const ids = value.tabs.map(tab => tab.tab);
   tabOrder = [...tabOrder.filter(id => ids.includes(id)), ...ids.filter(id => !tabOrder.includes(id))];
   render();
-  if (canLoadProfiles) void profileAction({ method: 'list' });
+  if (refreshCatalogue) void profileAction({ method: 'list' });
 }
 async function resync(force = false): Promise<void> {
   if (syncTask) { await syncTask; if (!force) return; return resync(true); }

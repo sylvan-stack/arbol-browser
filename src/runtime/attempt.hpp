@@ -105,15 +105,20 @@ inline bool currentProcess(NSDictionary* p, bool self = false) {
   NSDictionary* now = processRecord([p[@"pid"] intValue]);
   return now && [now isEqual:p];
 }
-// The default is live successor admission. Only a reader of predecessor evidence opts into the
-// Build 5e shape. The surrounding signature, custody and exact original bindings still apply.
-inline bool runtime(NSDictionary* p, NSDictionary* attempt, bool retained = false) {
+// Tool contract 1 belongs to the installed production Builds up to 5e, the
+// last Build before contract 2. The number selects the contract a record must
+// carry; it proves nothing. Every reader authenticates the signed package
+// behind it and matches the record's own source, product and snapshot digests.
+inline bool contractOneBuild(id build) {
+  return pattern(build,@"\\A(?:[1-9a-f]|[1-4][0-9a-f]|5[0-9a-e])\\z");
+}
+inline bool runtimeForContract(NSDictionary* p, NSDictionary* attempt, uint64_t expectedContract) {
   if (p == (id)NSNull.null) return true;
   if (!keys(p,@[@"wire",@"profile",@"profileInstance",@"profilePathHash",@"instance",@"nonce",@"pid",@"processStartId",@"build",@"contract",@"phase",@"agentSocket",@"managementSocket"])) return false;
   uint64_t pid, wire, contract;
   NSString* id = [attempt[@"profile"] lastPathComponent];
   return uintNumber(p[@"wire"],wire) && wire == 1 && uintNumber(p[@"contract"],contract) &&
-    (contract == 2 || (retained && contract == 1 && [p[@"build"] isEqual:@"5e"])) && [p[@"profile"] isEqual:id] &&
+    (contract == 2 || contract == 1) && contract == expectedContract && [p[@"profile"] isEqual:id] &&
     [p[@"profileInstance"] isEqual:attempt[@"profileInstance"]] && [p[@"profilePathHash"] isEqual:attempt[@"profilePathHash"]] &&
     [p[@"build"] isEqual:attempt[@"build"]] && pattern(p[@"instance"],@"^ins_[A-Za-z0-9_-]{22}$") &&
     pattern(p[@"nonce"],@"^[A-Za-z0-9_-]{43}$") && uintNumber(p[@"pid"],pid) && pid > 1 && pid <= INT_MAX &&
@@ -299,6 +304,19 @@ inline bool claimedLayout(NSDictionary* attempt, PackagedLayout& out) {
   }
   return true;
 }
+// The contract the claim's own Build spoke. An isolated candidate speaks contract 2.
+inline uint64_t claimContract(NSDictionary* attempt, const PackagedLayout& layout) {
+  return layout.installed && contractOneBuild(attempt[@"build"]) ? 1 : 2;
+}
+// A live transition uses contract 2. A retained runtime is the original
+// evidence of a past run and must match the contract of the claim's Build. It
+// is never an endpoint to which we may attach, and never a startup credential.
+inline bool runtime(NSDictionary* p, NSDictionary* attempt, bool retained = false) {
+  if (!retained) return runtimeForContract(p,attempt,2);
+  PackagedLayout layout;
+  return [attempt isKindOfClass:NSDictionary.class] && claimedLayout(attempt,layout) &&
+    runtimeForContract(p,attempt,claimContract(attempt,layout));
+}
 inline bool record(NSDictionary* p) {
   uint64_t format;
   if (!keys(p,@[@"format",@"request",@"nonce",@"profile",@"profileInstance",@"profilePathHash",@"build",@"buildRoot",@"buildGuard",
@@ -314,8 +332,12 @@ inline bool record(NSDictionary* p) {
       !std::isfinite([expires doubleValue]) || [expires doubleValue] <= 0) return false;
   if (![@[@"pending",@"claimed",@"ready",@"closing",@"cancelled",@"closed"] containsObject:p[@"phase"]] ||
       ![@[@"untransferred",@"transferring",@"retained",@"mutation-started",@"marker-bound",@"admitted"] containsObject:p[@"stage"]]) return false;
+  // One layout check derives the installed support guard or isolated .uses,
+  // and binds it to the original starter/bootstrap/engine paths.
+  PackagedLayout layout;
+  if (!claimedLayout(p,layout)) return false;
   if ((p[@"bootstrap"] != NSNull.null && !process(p[@"bootstrap"])) ||
-      (p[@"engine"] != NSNull.null && !process(p[@"engine"])) || !runtime(p[@"runtime"],p,true)) return false;
+      (p[@"engine"] != NSNull.null && !process(p[@"engine"])) || !runtimeForContract(p[@"runtime"],p,claimContract(p,layout))) return false;
   if ([p[@"phase"] isEqual:@"pending"] && (p[@"bootstrap"] != NSNull.null || p[@"engine"] != NSNull.null || p[@"runtime"] != NSNull.null || p[@"terminal"] != NSNull.null || ![p[@"stage"] isEqual:@"untransferred"])) return false;
   if (p[@"engine"] != NSNull.null) {
     NSDictionary* a = p[@"bootstrap"], *b = p[@"engine"];
@@ -329,9 +351,7 @@ inline bool record(NSDictionary* p) {
       ![p[@"runtime"][@"pid"] isEqual:p[@"engine"][@"pid"]] || ![p[@"runtime"][@"processStartId"] isEqual:p[@"engine"][@"startId"]])) return false;
   if (p[@"terminal"] != NSNull.null && !keys(p[@"terminal"],@[@"path",@"digest"])) return false;
   if (p[@"terminal"] != NSNull.null && (!path(p[@"terminal"][@"path"]) || !pattern(p[@"terminal"][@"digest"],@"^[0-9a-f]{64}$"))) return false;
-  // One layout check derives the installed support guard or isolated .uses,
-  // and binds it to the original starter/bootstrap/engine paths.
-  PackagedLayout layout; return claimedLayout(p,layout);
+  return true;
 }
 inline bool immutable(NSDictionary* a, NSDictionary* b) {
   for (NSString* key in @[@"format",@"request",@"nonce",@"profile",@"profileInstance",@"profilePathHash",@"build",@"buildRoot",@"buildGuard",
@@ -1218,9 +1238,9 @@ inline bool unchanged(const Location& location) {
     privateFile(lock) && sameFile(lock,lockNamed) && lock.st_dev == location.lockIdentity.st_dev && lock.st_ino == location.lockIdentity.st_ino;
 }
 // A cancelled or closed claim admits nothing, and every settling transition keeps the runtime it
-// found. Such a claim may carry the original Build 5e runtime; a live phase needs contract 2.
+// found. Such a claim may carry the original contract-1 runtime of a Build up to 5e; a live phase needs contract 2.
 inline bool writable(NSDictionary* claim) {
-  return record(claim) && runtime(claim[@"runtime"],claim,[@[@"cancelled",@"closed"] containsObject:claim[@"phase"]]);
+  return record(claim) && ([@[@"cancelled",@"closed"] containsObject:claim[@"phase"]] || runtime(claim[@"runtime"],claim));
 }
 inline bool replace(const Location& at, const std::string& expected, bool absent, const std::string& next) {
   NSDictionary* claim = json(next);

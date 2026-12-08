@@ -15,6 +15,9 @@ export class TabActivity {
   private readonly kept = new WeakSet<TabTarget>();
   constructor(private readonly changed: () => void, private readonly close: (target: TabTarget) => Promise<void>) {}
 
+  /** Whether the person kept the tab. A failed open then leaves it open. */
+  isKept(target: TabTarget): boolean { return this.kept.has(target); }
+
   view(target: TabTarget) {
     const agents = Array.from(this.working.get(target)?.values() ?? [], entry => entry.label);
     const closing = this.hints.get(target)?.waiters.values().next().value?.label;

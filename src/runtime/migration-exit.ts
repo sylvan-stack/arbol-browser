@@ -8,7 +8,8 @@ import { parseStrictJson } from '../profiles/strict-json.js';
 import { readMigrationFile, migrationIdentity, migrationValue, withMigrationOwner, type MigrationOwner } from '../profiles/migration-owner.js';
 import { assertMaintenanceCustody, assertPlatform, type HeldLock, type MaintenanceGuard, type NativeMigrationInput,
   type MigrationInspectionReceipt, type MigrationCommitReceipt, type MigrationRecoveryPermit, type MigrationSourceObservation, type PlatformPort } from './platform.js';
-import { assertVerifiedMaintenanceHost, verifyPackagedHost, type VerifiedHost, type VerifiedMaintenanceHost } from './authorities.js';
+import { assertVerifiedMaintenanceHost, verifyInstalledMigrationPackage, verifyPackagedHost,
+  type MigrationPackageEvidence, type VerifiedMaintenanceHost } from './authorities.js';
 import { acquireBuildLease, maintenanceBuildLease, withBuildLockForCustody, withMaintenanceBuildLock,
   type BuildLease, type MaintenanceBuildLease } from './build-lease.js';
 import { claimedLayout, type BuildSelection } from './selection.js';
@@ -103,28 +104,25 @@ export async function withMigrationInspection<T>(host: VerifiedMaintenanceHost, 
   }
   const releasable: BuildLease[] = [];
   type Proof = { lease: BuildLease | MaintenanceBuildLease; maintenance: boolean; bundle: string;
-    host: VerifiedHost; source: MigrationSourceObservation; assert(): Promise<void> };
+    guard: MigrationPackageEvidence['guardIdentity']; source: MigrationSourceObservation; assert(): Promise<void> };
   const proof = async (attempt?: LaunchAttempt): Promise<Proof> => {
     const layout = attempt ? claimedLayout(attempt) : host.identity.layout;
+    if (layout.scope !== custody.facts.scope) throw profileUnavailable();
     const selection: BuildSelection = Object.freeze({ build: layout.build, directory: layout.buildRoot, guard: layout.guard, explicit: true });
     const maintenance = layout.guard === custody.newBuild.path || layout.guard === custody.oldBuild?.path;
     const lease = maintenance ? maintenanceBuildLease(custody, platform, selection) : await acquireBuildLease(selection, platform);
     if (!maintenance) releasable.push(lease as BuildLease);
     await lease.assert(); await check();
-    let verified: VerifiedHost;
-    if (layout.bundle === custody.facts.bundle) {
-      verified = host;
-      assertVerifiedMaintenanceHost(host); await host.assertTrusted(deadline);
-      if (attempt && (host.signed.snapshotDigest !== attempt.candidateDigest || host.identity.sourceDigest !== attempt.sourceDigest ||
-          host.identity.productDigest !== attempt.productDigest)) throw profileUnavailable();
-    } else {
+    let verified: MigrationPackageEvidence = host;
+    if (layout.bundle !== custody.facts.bundle) {
       if (!attempt) throw profileUnavailable();
       await mountRetainedImage(layout, lease, platform, deadline);
-      const previous = await verifyPackagedHost(selection, layout.payload, deadline); verified = previous;
-      if (previous.policy.stateRoot !== owner.state || previous.signed.snapshotDigest !== attempt.candidateDigest ||
-          previous.identity.sourceDigest !== attempt.sourceDigest || previous.identity.productDigest !== attempt.productDigest) throw profileUnavailable();
-      await previous.assertTrusted(deadline);
-    }
+      verified = layout.scope === 'installed' ? await verifyInstalledMigrationPackage(selection, layout.payload, deadline, custody) :
+        await verifyPackagedHost(selection, layout.payload, deadline);
+    } else assertVerifiedMaintenanceHost(host);
+    if (verified.policy.stateRoot !== owner.state || (attempt && (verified.signed.snapshotDigest !== attempt.candidateDigest ||
+        verified.identity.sourceDigest !== attempt.sourceDigest || verified.identity.productDigest !== attempt.productDigest))) throw profileUnavailable();
+    await verified.assertTrusted(deadline);
     const observe = async (): Promise<MigrationSourceObservation> => {
       const bundle = await lstat(layout.bundle, { bigint: true });
       const policy = await lstat(join(layout.bundle, 'Contents/Resources/host-policy.json'), { bigint: true });
@@ -141,7 +139,7 @@ export async function withMigrationInspection<T>(host: VerifiedMaintenanceHost, 
       if (JSON.stringify(await observe()) !== JSON.stringify(source)) throw profileUnavailable();
       await lease.assert(); await check();
     };
-    await assert(); return { lease, maintenance, bundle: layout.bundle, host: verified, source, assert };
+    await assert(); return { lease, maintenance, bundle: layout.bundle, guard: verified.guardIdentity, source, assert };
   };
   try {
     const closed = await proof(candidate), writer = data ? await proof(data) : undefined;
@@ -152,8 +150,15 @@ export async function withMigrationInspection<T>(host: VerifiedMaintenanceHost, 
       sources: Object.freeze({ closed: candidate ? closed.source : null, data: data ? writer!.source : null }) });
     let active = true;
     const permits = new Set<MigrationRecoveryPermit>();
-    const withProof = <R>(selected: Proof, callback: (lock: HeldLock | MaintenanceGuard) => R): Promise<R> => selected.maintenance ?
-      withMaintenanceBuildLock(selected.lease, platform, custody, callback) : withBuildLockForCustody(selected.lease as BuildLease, platform, callback);
+    const withProof = <R>(selected: Proof, callback: (lock: HeldLock | MaintenanceGuard) => R): Promise<R> => {
+      const checked = (lock: HeldLock | MaintenanceGuard) => {
+        const actual = lock.assertIdentity(), expected = selected.guard;
+        if (actual.device !== expected.device || actual.inode !== expected.inode || actual.uid !== expected.uid) throw profileUnavailable();
+        return callback(lock);
+      };
+      return selected.maintenance ? withMaintenanceBuildLock(selected.lease, platform, custody, checked) :
+        withBuildLockForCustody(selected.lease as BuildLease, platform, checked);
+    };
     const invoke = async <R>(native: (held: HeldLock, build: HeldLock | MaintenanceGuard, data?: HeldLock | MaintenanceGuard) => Promise<R>): Promise<R> => {
       if (!active) throw profileUnavailable();
       await check(); await location.assert(); await closed.assert(); await writer?.assert();

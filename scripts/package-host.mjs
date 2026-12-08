@@ -13,6 +13,7 @@ import { root, inventory, inventoryDigest, sourceInventory, productInventory } f
 import { validateNativeCompilation } from './compile-native.mjs';
 import { validateWatchdogCompilation } from './compile-watchdog.mjs';
 import installation from '../src/runtime/installation-paths.json' with { type: 'json' };
+import migrationPredecessor from '../src/runtime/profile-migration-predecessor.json' with { type: 'json' };
 
 export const hostRuntime = Object.freeze({ electron: '45.3.2', chromium: '156.0.8078.100', node: '24.22.2',
   napi: '10', modules: '150', platform: 'darwin', arch: 'arm64', macOS: '27.0.1' });
@@ -23,16 +24,11 @@ export const stockElectronArchive = Object.freeze({ name: 'electron-v45.3.2-darw
 // Exact released Build1 product, read from its sealed production policy and
 // retained verified release receipt. This declares a compatibility candidate;
 // AFM-9 must qualify it with actual native closure and data continuity.
-export const profileMigrationPredecessor = Object.freeze({
-  build: '1', source: '9bbfd76d4926309d151897a28396af4e2e1fe0d7',
-  sourceDigest: '66b6144d07a583dd3667fb6dbb006477f7f2f259d6f96229c25fd15c8aa7ae80',
-  productDigest: '5ef6453874bcb930c746fdb802c206ed9c3e4c2c48b7789fe6756507f5ea445a',
-  imageSha256: 'fe91ff2db13a5d2399e33eddf640de95b7142274d6642d41926d6a6c4d71748a',
-  payloadDigest: 'cb0548905bed76e8ec203dbc9679b142996123212601c5c8dcd8757017014b61',
-  launcherSha256: '1cb4b88f12fe7f8c157c272cf284f0effa798fa74ad1338e9826851304501bcf',
-});
+export const profileMigrationPredecessor = Object.freeze(migrationPredecessor);
 const readableDataEpochs = Object.freeze([1]);
-// Signed format-2 predecessors use the same pinned Electron/Chromium data epoch.
+// Explicit production writer identities. A matching contract, profile format,
+// runtime version or build number is not itself a compatibility declaration.
+export const relocated53Product = 'fe5b24f6246ee05d9a18c8efb9d4d107f2e5c745bee3f1e09bc8f76fdfdc2bc2';
 const productionFormat2Predecessors = [
   '2f5768753521620b7fe65f0726fc4898df44abb781d1e1adc0bf86cbb4f5f70d',
   '8a6879d72a0f89306ac4f54f6919ca20e149b45019771b93083c4615dd78eb64',
@@ -90,7 +86,9 @@ const productionFormat2Predecessors = [
   '744d14e382e922f2446b03dab351c876bb4d6b91f4c73fd4dac43a400f57f128',
   '02114366b13f1f19b0dbf8263ad1e64cc4b6fd615329295005720ee02055919e',
   // Build 53 (ordinal 91), the installation the relocation route moves.
-  'fe5b24f6246ee05d9a18c8efb9d4d107f2e5c745bee3f1e09bc8f76fdfdc2bc2',
+  relocated53Product,
+  // Build 5e (ordinal 104): same format-2 engine marker and pinned stock engine.
+  'a211bc54c501f33bfb3fbfaeda2184838872c2de93faf07aa2f3b264fdd8a039',
 ];
 function predecessorReaderKeys(scope) {
   const keys = ['production', 'isolated'].includes(scope)

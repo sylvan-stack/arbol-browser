@@ -171,7 +171,9 @@ export interface SharedFamilyExitReceipt {
   readonly capabilityDigest: string;
   readonly ownershipDigest: string;
 }
-export type SharedMutationBaseline = ExitInspectionReceipt | SharedFamilyExitReceipt;
+// Only a full inspection of the target may authorize a new marker. A family
+// receipt is supporting evidence for that inspection, never a baseline itself.
+export type SharedMutationBaseline = ExitInspectionReceipt;
 export interface MigrationSourceObservation {
   readonly bundle: MaintenanceFileEvidence['identity']; readonly bundleStamp: string;
   readonly policy: MaintenanceFileEvidence; readonly policyStamp: string;
@@ -238,7 +240,7 @@ const sharedMutationBaselines = new WeakMap<SharedMutationBaseline, { owner: Hel
 export function assertExitInspectionReceipt(value: ExitInspectionReceipt): void {
   if (!exitInspectionReceipts.has(value)) throw unavailable('profile');
 }
-const sharedFamilyExitReceipts = new WeakSet<object>();
+const sharedFamilyExitReceipts = new WeakMap<SharedFamilyExitReceipt, { owner: HeldLock; handle: object }>();
 export function assertSharedFamilyExitReceipt(value: SharedFamilyExitReceipt): void {
   if (!sharedFamilyExitReceipts.has(value)) throw unavailable('profile');
 }
@@ -1155,8 +1157,7 @@ export function loadPlatform(): PlatformPort {
             if (performance.now() >= deadline || call(() => native.continuousTime()) >= nativeDeadline) throw unavailable('profile');
             const receipt = Object.freeze({ request, profileInstance, profilePathHash,
               capabilityDigest: value.capabilityDigest, ownershipDigest: value.ownershipDigest });
-            sharedFamilyExitReceipts.add(receipt);
-            sharedMutationBaselines.set(receipt, { owner, handle });
+            sharedFamilyExitReceipts.set(receipt, { owner, handle });
             return receipt;
           }
           await setTimeout(Math.min(5, Math.max(1, deadline - performance.now())), undefined, { signal });
@@ -1175,8 +1176,8 @@ export function loadPlatform(): PlatformPort {
       const nativeDeadline = nativeNow + Math.min(10000, deadline - sampled);
       const actualData = guards?.data ? locks.get(guards.data) : null, actualNext = guards?.next ? locks.get(guards.next) : null;
       if ((guards?.data && !actualData) || (guards?.next && !actualNext)) throw unavailable('profile');
-      const shared = guards?.shared && sharedMutationBaselines.get(guards.shared);
-      if (guards?.shared && (!sharedFamilyExitReceipts.has(guards.shared) || shared?.owner !== owner)) throw unavailable('profile');
+      const shared = guards?.shared && sharedFamilyExitReceipts.get(guards.shared);
+      if (guards?.shared && shared?.owner !== owner) throw unavailable('profile');
       guards?.data?.assertIdentity(); guards?.next?.assertIdentity();
       const handle = call(() => native.beginExitInspection(actualOwner, actualBuild,
         JSON.stringify({ ...input, dataAttempt: input.dataAttempt ?? null, pending: input.pending ?? null }), nativeDeadline,

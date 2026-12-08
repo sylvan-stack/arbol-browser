@@ -20,7 +20,7 @@ import { assertPlatform, assertExitInspectionReceipt, assertSharedFamilyExitRece
   type PriorMarkerExpectation, type SharedFamilyExitReceipt, type SharedMutationBaseline } from './platform.js';
 import { withLaunchAttempt, type LaunchAttempt } from './process.js';
 import { now, assertTime, runtimeLocation, type RuntimeRecord } from './instance.js';
-import { buildLocation, claimedLayout, relocatedBuild, selectedLayout, type BuildSelection, type PackagedLayout } from './selection.js';
+import { buildLocation, claimedLayout, contractOneBuild, relocatedBuild, selectedLayout, type BuildSelection, type PackagedLayout } from './selection.js';
 import type { HostPreviousExit } from './host-entry.js';
 import type { ExitAuthority } from './lifecycle.js';
 import type { EngineExitEvidence } from '../profiles/compatibility.js';
@@ -75,6 +75,16 @@ export function closedCandidate(value: unknown, profile: {
   if (![join(prefix, 'activation.json'), join(prefix, 'terminal.json'), join(prefix, 'abandoned.json'), join(prefix, 'unused.json')]
     .includes(attempt.terminal.path)) throw unavailable('profile');
   claimedLayout(attempt); return attempt;
+}
+
+// Both ordinary and shared-family journals select an original package, never a
+// live endpoint. An installed Build up to 5e is read as the contract-1 predecessor
+// it was signed as; the caller matches its digests against the journal.
+async function verifyExitBuild(original: BuildSelection, layout: PackagedLayout, deadline: number, startup: boolean,
+  currentHost?: VerifiedHost): Promise<VerifiedHost> {
+  if (contractOneBuild(layout)) return verifyPredecessorPackage(original, layout.payload, deadline, startup);
+  if (currentHost?.identity.layout.buildRoot === layout.buildRoot) return currentHost;
+  return startup ? verifyPackagedOpenHost(original, layout.payload, deadline) : verifyPackagedHost(original, layout.payload, deadline);
 }
 
 const diskImage = promisify(execFile);
@@ -295,10 +305,7 @@ export function createProductionExitAuthority(platform: PlatformPort, selection:
         if (attempt.phase === 'closed') await mountRetainedImage(layout, build, platform, deadline);
         const startup = layout.scope === 'installed' &&
           (actualMode === 'reserve' || actualMode === 'prior' || (listingBuilds !== undefined && reuseProfileProof));
-        host = layout.scope === 'installed' && layout.build === '5e'
-          ? await verifyPredecessorPackage(oldSelection, layout.payload, deadline, startup) : startup
-          ? await verifyPackagedOpenHost(oldSelection, layout.payload, deadline)
-          : await verifyPackagedHost(oldSelection, layout.payload, deadline);
+        host = await verifyExitBuild(oldSelection, layout, deadline, startup);
         if (!matchesAttempt(host)) throw unavailable('profile');
         if (listingBuilds && reuseProfileProof && layout.scope === 'installed') {
           await verifyListingBuild(host);
@@ -317,6 +324,17 @@ export function createProductionExitAuthority(platform: PlatformPort, selection:
       const build = candidate && !receiptWhole ? (await oldProof(candidate)).build : currentBuild ?? await acquireBuildLease(selection, platform);
       if ((!candidate || receiptWhole) && !currentBuild) release.push(build);
       const dataBuild = dataAttempt && !receiptData ? (await oldProof(dataAttempt)).build : undefined;
+      // FailedBuild3fStartup authenticates the failed transfer's package in
+      // addition to the last writer's. Only the CLI can prepare a missing mount;
+      // the native reader still needs the pinned product, ledgers and actual exit.
+      if (process.type !== 'browser' && candidate && (actualMode === 'reserve' || actualMode === 'full') &&
+          current?.build === '3f' && current.phase === 'cancelled' && current.stage === 'transferring' && current.terminal === null) {
+        const layout = claimedLayout(current);
+        if (layout.scope === 'installed' && !await statOrAbsent(layout.bundle)) {
+          const guard = await acquireBuildLease({ build: layout.build, directory: layout.buildRoot, guard: layout.guard, explicit: true }, platform);
+          release.push(guard); await mountRetainedImage(layout, guard, platform, deadline);
+        }
+      }
       const physicalLeaf = await realpath(location.leaf);
       const result = await withOwnerLockForCustody(owner, platform, heldOwner =>
         withBuildLockForCustody(build, platform, async heldBuild => {
@@ -413,7 +431,9 @@ export function createProductionExitAuthority(platform: PlatformPort, selection:
       let shared: SharedFamilyExitReceipt | undefined;
       try { shared = await readSharedPredecessor(profile, owner, deadline, preparation); }
       catch { preparation?.throwIfAborted(); assertTime(deadline); }
-      return shared ?? inspect(profile, original, owner, 'full', deadline, undefined, undefined, undefined, undefined, preparation);
+      // A family receipt explains the secondary's marker, not whether the
+      // target's own latest run exited. Always check both under the same Owner.
+      return inspect(profile, original, owner, 'full', deadline, undefined, undefined, undefined, shared, preparation);
     },
     async verifySharedFamily(profile: ProfileSnapshot, owner: OwnerLease, request: string, deadline: number, signal?: AbortSignal) {
       signal?.throwIfAborted();
@@ -439,23 +459,29 @@ export function createProductionExitAuthority(platform: PlatformPort, selection:
       const layout = selectedLayout(original, join(directory, relative(active.buildRoot, active.payload)));
       const build = await acquireBuildLease(original, platform);
       try {
+        let verifiedGuard: VerifiedHost['guardIdentity'] | undefined;
         if (process.type === 'browser') {
           if (!startingHost || startingHost.policy.stateRoot !== profile.paths.state || !await statOrAbsent(layout.bundle))
             throw unavailable('profile');
         } else {
           await mountRetainedImage(layout, build, platform, deadline);
-          const host = startingHost?.identity.layout.buildRoot === layout.buildRoot ? startingHost :
-            await verifyPackagedOpenHost(original, layout.payload, deadline);
+          const host = await verifyExitBuild(original, layout, deadline, true, startingHost);
           if (host.identity.layout.bundle !== layout.bundle || host.identity.layout.guard !== layout.guard ||
               host.policy.stateRoot !== profile.paths.state || host.identity.sourceDigest !== hint.sourceDigest ||
               host.identity.productDigest !== hint.productDigest || host.signed.snapshotDigest !== hint.candidateDigest)
             throw unavailable('profile');
-          await assertHostStartupSnapshot(host, deadline);
+          await assertExitPackage(host, deadline, true);
+          verifiedGuard = host.guardIdentity;
         }
         const result = await withOwnerLockForCustody(owner, platform, heldOwner =>
-          withBuildLockForCustody(build, platform, heldBuild => platform.inspectSharedFamilyExit(heldOwner, heldBuild, {
-            profile: profile.paths.root, profileInstance: profile.record.instance, profilePathHash, bundle: layout.bundle, request,
-          }, deadline, signal)));
+          withBuildLockForCustody(build, platform, heldBuild => {
+            const guard = heldBuild.assertIdentity();
+            if (verifiedGuard && (guard.device !== verifiedGuard.device || guard.inode !== verifiedGuard.inode || guard.uid !== verifiedGuard.uid))
+              throw unavailable('profile');
+            return platform.inspectSharedFamilyExit(heldOwner, heldBuild, {
+              profile: profile.paths.root, profileInstance: profile.record.instance, profilePathHash, bundle: layout.bundle, request,
+            }, deadline, signal);
+          }));
         assertSharedFamilyExitReceipt(result);
         await owner.assert(); await build.assert(); assertTime(deadline);
         return result;

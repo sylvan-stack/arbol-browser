@@ -68,6 +68,13 @@ export interface PackagedLayout {
   readonly bootstrap: string;
   readonly cliEntry: string; readonly hostEntry: string;
 }
+/** Tool contract 1 belongs to the installed production Builds up to 5e, the last
+ * Build before contract 2. The number only selects the reader of a package as
+ * predecessor evidence; its signature, image and digests are what prove it.
+ * The same rule as contractOneBuild and claimContract in attempt.hpp. */
+export function contractOneBuild(layout: Pick<PackagedLayout, 'build' | 'scope'>): boolean {
+  return layout.scope === 'installed' && validator('browser.Build')(layout.build) && parseInt(layout.build, 16) <= 0x5e;
+}
 export function buildLocation(build: string, buildRoot: string): Pick<PackagedLayout, 'guard' | 'scope'> | undefined {
   if (!validator('browser.Build')(build) || !isAbsolute(buildRoot) || resolve(buildRoot) !== buildRoot ||
       basename(buildRoot) !== build || basename(dirname(buildRoot)) !== 'arbol-browser') return undefined;

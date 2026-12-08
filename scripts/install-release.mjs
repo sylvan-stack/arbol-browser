@@ -10,8 +10,8 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { addAbortSignal } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { inventory, inventoryDigest } from './package-base.mjs';
-import { assertPhysicalCap, canonical, exactFile, hash, json, profileMigrationPredecessor, privateDirectory, retiredInstallation,
-  writeExclusive } from './package-host.mjs';
+import { assertPhysicalCap, canonical, exactFile, hash, json, profileMigrationPredecessor, privateDirectory, relocated53Product,
+  retiredInstallation, writeExclusive } from './package-host.mjs';
 import { prepareIsolatedMount, verifyIsolatedRelease, withIsolatedVerificationDeadline } from './isolated-release.mjs';
 import { maintenanceFixtureLayout } from './package-host.mjs';
 import installation from '../src/runtime/installation-paths.json' with { type: 'json' };
@@ -219,7 +219,9 @@ async function withProductionImage(image, build, expectedSha256, inspect) {
           volumes?.length !== 1 || volumes[0]['mount-point'] !== canonicalMount)
         throw new Error('Existing image is not its unique canonical installed mount');
       mount = canonicalMount; mapping = mappings[0];
-      await privateDirectory(mount, true);
+      // The private directory visible here is the Build parent. The mounted
+      // root itself is checked by retainReadIdentity and mountedApplication.
+      await privateDirectory(dirname(mount), true);
     } else {
       mount = await mkdtemp(join(await realpath(tmpdir()), 'arbol-browser-release-')); temporary = true;
       await privateDirectory(mount);
@@ -246,11 +248,27 @@ async function withProductionImage(image, build, expectedSha256, inspect) {
   }
 }
 
+const relativeCompatibility = 'Contents/Resources/native-compatibility.json';
+
+// Called inside the verified image, after signature and complete inventory checks.
+// Compare the two signed descriptions the native and JS profile readers use.
+async function productionCompatibility(app, policy) {
+  const file = await json(join(app, relativeCompatibility)), manifest = file.value;
+  if (file.sha256 !== policy.compatibilityDigest || !valid('native.BuildCompatibility', manifest) || !digest(policy.productDigest) ||
+      manifest.writerKey !== `host-production:1:${policy.productDigest}` || manifest.writerKey !== policy.readerKey ||
+      !manifest.compatibleReaderKeys.includes(manifest.writerKey) ||
+      !manifest.readableDataEpochs.includes(manifest.dataEpoch) ||
+      !equal(manifest.compatibleReaderKeys, policy.readableReaderKeys) || !equal(manifest.readableDataEpochs, policy.readableDataEpochs))
+    throw new Error('Signed release compatibility differs');
+  return Object.freeze({ writerKey: manifest.writerKey, dataEpoch: manifest.dataEpoch,
+    compatibleReaderKeys: Object.freeze([...manifest.compatibleReaderKeys]), readableDataEpochs: Object.freeze([...manifest.readableDataEpochs]) });
+}
+
 /** Verify the original signed image and its sealed app before local activation. */
 export async function verifySignedRelease({ image, signedReceiptPath }) {
   if (process.platform !== 'darwin' || process.arch !== 'arm64') throw new Error('Release installation requires Darwin arm64');
   const signed = await signedReceipt(signedReceiptPath), expected = signed.value;
-  let launcher, platform, metadata, compatibleReaderKeys;
+  let launcher, platform, metadata, compatibility;
   await withProductionImage(image, expected.build, expected.imageSha256, async app => {
     checkSignature(app, publisher.bundleIdentifier, true);
     await assertPhysicalCap(app);
@@ -276,18 +294,14 @@ export async function verifySignedRelease({ image, signedReceiptPath }) {
     platform = await exactFile(addon, launcherLimit);
     if (platform.sha256 !== expected.files[relativePlatform]) throw new Error('Signed installer lock provider differs');
     // The release's own signed reader list decides which predecessors' profiles it opens.
-    const compatibility = await json(join(app, 'Contents/Resources/native-compatibility.json'));
-    compatibleReaderKeys = compatibility.value?.compatibleReaderKeys;
-    if (compatibility.sha256 !== expected.policy.compatibilityDigest ||
-        compatibility.sha256 !== expected.files['Contents/Resources/native-compatibility.json'] ||
-        !Array.isArray(compatibleReaderKeys) || compatibleReaderKeys.some(key => typeof key !== 'string'))
-      throw new Error('Signed release compatibility differs');
+    if (expected.files[relativeCompatibility] !== policy.value.compatibilityDigest) throw new Error('Signed compatibility inventory differs');
+    compatibility = await productionCompatibility(app, policy.value);
     if (!sameFile(await json(signedReceiptPath), signed)) throw new Error('Release receipt changed during verification');
   });
   return { build: expected.build, source: expected.source, imageSha256: expected.imageSha256,
     payloadDigest: expected.payloadDigest, sourceDigest: metadata.value.sourceDigest,
-    productDigest: expected.productDigest, profileFormat: 2, launcher, platform,
-    compatibleReaderKeys: Object.freeze([...compatibleReaderKeys]) };
+    productDigest: expected.productDigest, profileFormat: 2, launcher, platform, compatibility,
+    compatibleReaderKeys: compatibility.compatibleReaderKeys };
 }
 
 /** Narrow historical input for the reviewed isolated predecessor adapter.
@@ -537,7 +551,7 @@ async function recoverInstall(context, provider, existingOnly = false) {
         if (build !== selected.build || !equal(await guardRecord(provider, buildGuard, handle, 1), original))
           throw new Error('Original compatible-upgrade guard changed');
       };
-      if (await installedProfileFormat(context, selected, { assertBuild, publication: { provider } }) !== 2)
+      if (await installedProfileFormat(context, selected, { assertBuild, publication: { provider } }, { restoringPrevious: true }) !== 2)
         throw new Error('Compatible upgrade recovery requires a signed format-2 predecessor');
     }
     if (format === 2) {
@@ -579,9 +593,25 @@ function relocatedBuildRoot(context, selected, receipt) {
   return join(...retiredInstallation.stableBuilds, selected.build);
 }
 
-/** Read the predecessor format from its exact signed installed image, never
- * from a Build number, rehearsal selection or editable format hint. */
-async function installedProfileFormat(context, selected, custody) {
+// Historical image metadata is evidence for the installer, not a live hello.
+// The stored schema reads every contract-1 Build up to 5e, as exit evidence
+// needs. An upgrade starts only from contract 2, from 5e, or from the two
+// pinned paths below, which predate contract 2.
+function installedComponentInfo(component, policy, receipt) {
+  if (!keys(component, ['name', 'version', 'build', 'contract', 'profileFormat'])) return false;
+  if ((component.contract === 2 || component.build === '5e') &&
+      valid('wire.StoredComponentInfo', { ...component, stateDirectory: policy.stateRoot })) return true;
+  if (component.name !== 'arbol-browser' || component.version !== '1.0.0' || component.contract !== 1) return false;
+  if (component.build === '53' && component.profileFormat === 2)
+    return receipt.source === '74370652b3ecac56f242202a2ff61d470804be39' && policy.productDigest === relocated53Product;
+  const pin = profileMigrationPredecessor;
+  return component.build === pin.build && component.profileFormat === 1 && policy.productDigest === pin.productDigest &&
+    policy.sourceDigest === pin.sourceDigest && ['source', 'imageSha256', 'payloadDigest', 'launcherSha256'].every(key => receipt[key] === pin[key]);
+}
+
+/** Read the predecessor format and writer from its exact signed installed image
+ * under its original guards. No profile contents or editable format hints. */
+async function installedProfileFormat(context, selected, custody, { restoringPrevious = false } = {}) {
   const { support } = context;
   await custody.assertBuild(selected.build);
   const receiptPath = join(support, 'releases', `${selected.build}.json`);
@@ -601,8 +631,7 @@ async function installedProfileFormat(context, selected, custody) {
       const metadata = await json(join(app, 'Contents/Resources/browser/metadata.json'));
       const policy = await json(join(app, relativePolicy));
       const component = metadata.value.component;
-      if (!keys(component, ['name', 'version', 'build', 'contract', 'profileFormat']) ||
-          !valid('wire.StoredComponentInfo', { ...component, stateDirectory: policy.value.stateRoot }) ||
+      if (!installedComponentInfo(component, policy.value, receipt) ||
           component.build !== selected.build || policy.value.purpose !== 'production' || policy.value.build !== selected.build ||
           (policy.value.buildRoot !== join(...installation.stableBuilds, selected.build) &&
             policy.value.buildRoot !== relocatedBuildRoot(context, selected, receipt)) ||
@@ -610,11 +639,14 @@ async function installedProfileFormat(context, selected, custody) {
           policy.value.metadataDigest !== metadata.sha256 || policy.value.sourceDigest !== metadata.value.sourceDigest ||
           policy.value.productDigest !== metadata.value.host?.productDigest ||
           metadata.value.sourceIdentity?.commit !== receipt.source) throw new Error('Installed predecessor metadata differs');
+      const outgoing = await productionCompatibility(app, policy.value);
       if (!sameFile(await privateJson(receiptPath, 4096), originalReceipt)) throw new Error('Installed predecessor receipt changed');
-      // A relocated predecessor's profiles must stay openable by this release;
-      // otherwise the move would retire the only Browser that can open them.
-      if (context.relocation && !context.readerKeys?.includes(`host-production:1:${policy.value.productDigest}`))
-        throw new Error('This release cannot open the relocated predecessor\'s profiles');
+      // Before publishing a forward selection, require exactly what opening a
+      // profile with this outgoing writer's marker would require. Recovery of
+      // the unchanged previous selection is not a switch to the new writer.
+      if (!restoringPrevious && (!context.compatibility?.compatibleReaderKeys.includes(outgoing.writerKey) ||
+          !context.compatibility.readableDataEpochs.includes(outgoing.dataEpoch)))
+        throw new Error('This release cannot read the selected Browser\'s profile writer and data epoch');
       return component.profileFormat;
     });
     requireEqual(await guardRecord(provider, mountGuard, held), originalMountGuard);
@@ -662,7 +694,7 @@ async function installationRoute(context, release, custody, expectedMismatch = n
   return { kind: 'migration', pending: null, previous: selected };
 }
 
-async function releaseContext(release) {
+async function releaseContext(release, provider, relocation) {
   // The Browser's own folder in ~/.arbol/apps/ and everything below it are
   // private; ~/.arbol/bin/ holds every Sylvan Stack command, the signed
   // launcher included, and only needs safe ancestry (ARC-5.12, ARC-5.14).
@@ -675,8 +707,12 @@ async function releaseContext(release) {
   const executable = join(bin, 'arbol-browser'), alias = executable;
   const images = await safeDirectories(home, [...supportParts, 'images'], privateFrom);
   const receipts = await safeDirectories(home, [...supportParts, 'releases'], privateFrom);
-  const mount = await safeDirectories(home, [...installation.stableBuilds, release.build, 'app'], privateFrom);
-  return { home, support, uses, executable, alias, images, receipts, mount,
+  // On a post-publication retry the candidate itself can be a retained, live
+  // volume. Its mount place is handled under the original relocation guards.
+  const retained = relocation && await prepareRelocatedMounts({ home, support, uses, images, receipts }, provider, relocation.record, release.build);
+  const mountParts = [...installation.stableBuilds, release.build, 'app'];
+  const mount = retained?.has(release.build) ? join(home, ...mountParts) : await safeDirectories(home, mountParts, privateFrom);
+  return { home, support, uses, executable, alias, images, receipts, mount, compatibility: release.compatibility,
     image: join(images, `${release.build}.dmg`), selectionPath: join(support, 'selected.json'),
     runtime: join(home, installation.root, 'runtime'), state: join(home, installation.root, installation.browser),
     journalPath: join(support, 'install-transaction.json'), backup: join(support, 'install-previous-launcher'),
@@ -1531,12 +1567,13 @@ export async function installRelease(options) {
   return withLockProvider(release.platform, async provider => {
     // Relocation precedes releaseContext, which would create the new support
     // folder that the retired one is renamed onto.
-    const relocation = await relocateRetiredInstallation(provider, release.compatibleReaderKeys);
-    const context = await releaseContext(release);
-    if (relocation?.relocating) { context.relocation = relocation.record; context.readerKeys = release.compatibleReaderKeys; }
-    let result;
-    try { result = await installVerifiedRelease(context, release, options, null, provider); }
-    catch (error) {
+    const relocation = await relocateRetiredInstallation(provider, release.compatibility);
+    let context, result;
+    try {
+      context = await releaseContext(release, provider, relocation);
+      if (relocation?.relocating) context.relocation = relocation.record;
+      result = await installVerifiedRelease(context, release, options, null, provider);
+    } catch (error) {
       if (!relocation) throw error;
       try { await rollBackRelocation(provider, relocation.record); }
       catch (rollback) {
@@ -1572,10 +1609,14 @@ async function withGuards(provider, paths, work, handles = []) {
 // A running Browser holds its Build guard shared, so holding every Build guard
 // of a support folder exclusively refuses while any of its Builds is in use.
 async function buildGuards(support) {
-  const names = (await readdir(join(support, 'uses'))).sort();
-  if (names.length > 8192 || names.some(name => !/^[1-9a-f][0-9a-f]{0,15}(\.mount)?$/.test(name)))
-    throw new Error('Browser Build guards are unsupported');
-  return names.filter(buildNumber).map(name => join(support, 'uses', name));
+  const uses = join(support, 'uses'), guards = [];
+  let count = 0;
+  for await (const { name } of await opendir(uses)) {
+    if (++count > 8192 || !/^[1-9a-f][0-9a-f]{0,15}(\.mount)?$/.test(name))
+      throw new Error('Browser Build guards are unsupported');
+    if (buildNumber(name)) guards.push(join(uses, name));
+  }
+  return guards.sort();
 }
 // A volume mounted below a folder would not move with it.
 async function assertUnmounted(builds) {
@@ -1612,6 +1653,66 @@ async function relocatedRecord(places, support) {
   requireEqual(await privateDirectory(support, true), record.from.identity, 'Relocated Browser support is not the recorded directory');
   return record;
 }
+// The support rename carries the evidence and original guards, not the retired
+// mount places. Replay this before install/recovery, even if selection advanced.
+async function prepareRelocatedMounts(context, provider, record, incomingBuild) {
+  const { home, support, uses, images, receipts } = context, privateFrom = installation.application.length - 1;
+  return withLock(provider, join(support, 'selection.lock'), async () => {
+    requireEqual(await relocatedRecord(retiredPlaces(home), support), record, 'Browser relocation record changed');
+    for (const path of [uses, images, receipts]) await privateDirectory(path, true);
+    const root = await safeDirectories(home, installation.stableBuilds, privateFrom), retained = new Set();
+    const lastRetired = BigInt(`0x${record.predecessor.selection.build}`);
+    for (const guard of await buildGuards(support)) {
+      const build = basename(guard), mountGuard = `${guard}.mount`;
+      // Later releases already got mount places under the new root. Only the
+      // incoming one matters here, since it can already be mounted on a retry.
+      if (build !== incomingBuild && BigInt(`0x${build}`) > lastRetired) continue;
+      const receiptPath = join(receipts, `${build}.json`), imagePath = join(images, `${build}.dmg`);
+      // A guard alone (e.g. an interrupted stage) is not an installed release.
+      if (!await optionalPath(receiptPath) || !await optionalPath(imagePath) || !await optionalPath(mountGuard)) continue;
+      const parent = join(root, build), mount = join(parent, 'app');
+      const buildDir = await optionalDirectory(parent), existing = buildDir && await optionalPath(mount);
+      // A retained place that already exists needs no repair. Do not contend
+      // with its user; the exit reader verifies it under its own locks on use.
+      if (existing && build !== incomingBuild) {
+        if (!existing.isDirectory() || await realpath(mount) !== mount ||
+            (String(existing.dev) === buildDir.device && (existing.uid !== userInfo().uid || (existing.mode & 0o7777) !== 0o700)))
+          throw new Error('Unsafe retained Browser mount place');
+        continue;
+      }
+      // The incoming Build may be live on a retry. Only inspect under SH;
+      // creating any missing place requires Build EX as well as mount EX.
+      await withLock(provider, guard, () => withLock(provider, mountGuard, async () => {
+        const directory = await optionalDirectory(parent), app = directory && await optionalPath(mount);
+        if (app) {
+          if (!app.isDirectory() || await realpath(mount) !== mount) throw new Error('Unsafe retained Browser mount place');
+          // A separate device is not the underlying mount directory. Leave it
+          // alone; this is not authentication of the mounted volume.
+          if (String(app.dev) !== directory.device) return;
+          await privateDirectory(mount, true);
+        } else {
+          if (existing) throw new Error('Retained Browser mount place disappeared');
+          const { value, sha256 } = await privateJson(receiptPath, 4096);
+          if (!keys(value, ['format', 'build', 'imageSha256', 'source', 'payloadDigest', 'launcherSha256']) ||
+              value.format !== 1 || value.build !== build || typeof value.source !== 'string' || !/^[0-9a-f]{40}$/.test(value.source) ||
+              ![value.imageSha256, value.payloadDigest, value.launcherSha256].every(digest) ||
+              (build === record.predecessor.selection.build && sha256 !== record.predecessor.receiptSha256))
+            throw new Error('Invalid retained Browser release receipt');
+          const image = await observeFile(imagePath, imageLimit);
+          if (image.size === '0' || image.sha256 !== value.imageSha256) throw new Error('Retained Browser image differs from receipt');
+          await safeDirectories(home, [...installation.stableBuilds, build, 'app'], privateFrom);
+        }
+        const entries = await opendir(mount);
+        try { if (await entries.read()) throw new Error('Retained Browser mount directory is not empty'); }
+        finally { await entries.close(); }
+        await syncPath(parent);
+      }, false), false, existing ? 'trySharedLock' : 'tryLock');
+      retained.add(build);
+    }
+    await syncPath(root); await syncPath(dirname(root));
+    return retained;
+  }, false);
+}
 async function publishRelocationRecord(path, bytes) {
   const existing = await optionalFile(path, 16384);
   // A rolled-back attempt left the same record in the retired folder.
@@ -1645,9 +1746,9 @@ async function detachRetiredMounts(provider, places) {
 
 // The same signed image proof as any installed predecessor, read in the
 // retired folder before anything moves. Only its buildRoot is the retired one.
-async function retiredPredecessorFormat(provider, places, selected, receipt, guard, handle, readerKeys) {
+async function retiredPredecessorFormat(provider, places, selected, receipt, guard, handle, compatibility) {
   const original = await guardRecord(provider, guard, handle);
-  const context = { support: places.support, uses: join(places.support, 'uses'), readerKeys,
+  const context = { support: places.support, uses: join(places.support, 'uses'), compatibility,
     relocation: { predecessor: { selection: selected, receipt: receipt.value } } };
   return installedProfileFormat(context, selected, { publication: { provider }, assertBuild: async build => {
     if (build !== selected.build) throw new Error('Retired predecessor reader lacks its Build guard');
@@ -1659,7 +1760,7 @@ async function retiredPredecessorFormat(provider, places, selected, receipt, gua
  * holds no selection and the retired one does. Returns null when there is
  * nothing to relocate, so every other installation keeps today's checks. After
  * a crash the move is found by its record and the route resumes forward. */
-async function relocateRetiredInstallation(provider, readerKeys) {
+async function relocateRetiredInstallation(provider, compatibility) {
   const home = userInfo().homedir;
   if (await realpath(home) !== home) throw new Error('Account home must be physical');
   const places = retiredPlaces(home), support = join(home, ...installation.application);
@@ -1702,7 +1803,7 @@ async function relocateRetiredInstallation(provider, readerKeys) {
     const command = await optionalFile(executable, launcherLimit);
     if (command && command.sha256 !== launcher.sha256) throw new Error('The Browser command already holds another launcher');
     await detachRetiredMounts(provider, places);
-    const format = await retiredPredecessorFormat(provider, places, selected, receipt, guard, handles[guards.indexOf(guard)], readerKeys);
+    const format = await retiredPredecessorFormat(provider, places, selected, receipt, guard, handles[guards.indexOf(guard)], compatibility);
     if (![1, 2].includes(format)) throw new Error('Retired Browser predecessor has an unsupported profile format');
     const record = relocationValue(home, places, from, selected, receipt, format);
     await publishRelocationRecord(join(places.support, relocationRecordName), encode(record));
@@ -3428,6 +3529,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const result = await (action === 'verify' ? verifySignedRelease(options) : installRelease(options));
   delete result.launcher;
   delete result.platform;
+  delete result.compatibility; // Internal forward-selection policy; keep the existing verify response.
   console.log(JSON.stringify(result));
   }
 }
