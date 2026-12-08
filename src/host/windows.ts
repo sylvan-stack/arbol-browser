@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import { join, sep } from 'node:path';
-import { realpathSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import type { ProfileSessions } from '../profiles/session.js';
 import type { NativeFailureBoundary } from '../runtime/bootstrap.js';
 import type { Binding } from '../native/api.js';
@@ -71,8 +71,8 @@ interface BrowserFrame {
   active: WindowHost | undefined;
   switching: boolean;
   closing: boolean;
-  /** True when this Browser is a temporary Build, which frames its window (BLD-0.29). */
-  readonly temporary: boolean;
+  /** The shell frame and the website insets are enabled together (BLD-0.29). */
+  readonly outlined: boolean;
 }
 const browserFrames = new WeakMap<NativeFailureBoundary, BrowserFrame>();
 const profileFrames = new WeakMap<WindowHost, BrowserFrame>();
@@ -88,6 +88,18 @@ function temporaryBuild(bundle: string): string | undefined {
   if (bundle.startsWith(installed)) return undefined;
   return /[/]arbol-browser[/]([0-9a-f]+)[/]app[/][^/]+$/.exec(bundle)?.[1] ?? '';
 }
+function outlineEnabled(): boolean {
+  try {
+    const profile = JSON.parse(readFileSync(
+      join(homedir(), installation.root, 'appconfig', 'Arbol:Local:Features.json'), 'utf8'
+    )) as Record<string, { enabled?: unknown } | null>;
+    const group = profile.arbol_builds__group_override;
+    const flag = profile.arbol_builds__temporary_outline;
+    if ((group != null && typeof group.enabled !== 'boolean') ||
+        (flag != null && typeof flag.enabled !== 'boolean')) return true;
+    return (group?.enabled ?? flag?.enabled) !== false;
+  } catch { return true; }
+}
 function browserFrame(boundary: NativeFailureBoundary): BrowserFrame {
   const existing = browserFrames.get(boundary);
   if (existing) {
@@ -99,7 +111,7 @@ function browserFrame(boundary: NativeFailureBoundary): BrowserFrame {
   const window = new BaseWindow({ width: 1120, height: 800, minWidth: 560, minHeight: 480,
     title, titleBarStyle: 'hidden', trafficLightPosition: { x: 14, y: 16 }, show: false });
   const frame: BrowserFrame = { window, profiles: new Map(), active: undefined, switching: false, closing: false,
-    temporary: build !== undefined };
+    outlined: build !== undefined && outlineEnabled() };
   browserFrames.set(boundary, frame);
   window.on('close', event => {
     event.preventDefault();
@@ -175,7 +187,7 @@ export function createWindowHost(sessions: ProfileSessions, boundary: NativeFail
   if (shellBinding.blocked || shellBinding.retired) return boundary.fatal.fail('native_boundary_unavailable');
   shell.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   // The shell covers the whole window, so it draws the frame of a temporary Build. A stable Build adds nothing.
-  if (frame.temporary) shell.webContents.on('dom-ready', () => {
+  if (frame.outlined) shell.webContents.on('dom-ready', () => {
     void shell.webContents.insertCSS(temporaryFrameStyle).catch(() => {});
   });
   shell.webContents.on('before-input-event', (event, input) => {
@@ -290,8 +302,8 @@ export function createWindowHost(sessions: ProfileSessions, boundary: NativeFail
           if (retired) return;
           const { width, height } = window.getContentBounds();
           const x = sidebarWidth(width);
-          // A temporary Build leaves its frame visible at the right and bottom edges of the website.
-          const edge = frame.temporary ? temporaryFrameWidth : 0;
+          // Keep the frame visible at the right and bottom edges of the website.
+          const edge = frame.outlined ? temporaryFrameWidth : 0;
           view.setVisible(active);
           // Website and hit-test shield cover only the content beside the shell controls.
           view.setBounds({ x, y: toolbarHeight, width: Math.max(0, width - x - edge),
