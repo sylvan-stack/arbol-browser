@@ -366,6 +366,8 @@ async function constructTrustedShell(modules: ShellModules, boundary: NativeFail
   const guardedAuthority: ShellAuthority = {
     assertReady() { boundary.fatal.assertHealthy(); boundary.native.assertIntegrity(); authority.assertReady(); },
     assertOperational() { guardedLifecycle.assertAdmission(); authority.assertOperational(); },
+    activity: target => authority.activity(target),
+    keep: target => authority.keep(target),
     inTransition: target => authority.inTransition(target),
     execute: (request, target) => boundary.native.guard(() => authority.execute(request, target)),
     subscribe: changed => authority.subscribe(changed), exhausted: () => authority.exhausted(),

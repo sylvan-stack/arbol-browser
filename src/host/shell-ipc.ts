@@ -18,6 +18,8 @@ type Result = Contract<'browser.ShellSuccess'> | Contract<'browser.ShellFailure'
 export interface ShellAuthority {
   assertReady(): void;
   assertOperational(): void;
+  activity(target: TabTarget): Pick<TabState, 'agents' | 'closing'>;
+  keep(target: TabTarget): void;
   inTransition(target: TabTarget): boolean;
   execute(request: Request, target: TabTarget): Promise<{ state: TabState }>;
   subscribe(changed: () => void): () => void;
@@ -58,6 +60,7 @@ type NativePresentation = {
     assertRetained(): void;
     sidebarTabs(): NonNullable<Event['profileTabs']>[number]['tabs'];
     assertTab(id: string): void;
+    keepTab(id: string): void;
     selectTab(id: string): void;
     publish(): void;
     canYield(ownerSwitch: boolean): boolean;
@@ -170,6 +173,12 @@ export function registerShellIPC(host: WindowHost, tabs: TabRegistry, authority:
       host.shell.webContents.session !== shared.runtime.sessions.shell)) throw unavailable('profile');
   const installedProfile = profileSource?.custody.host.identity.layout.scope === 'installed'
     ? (shared?.runtime?.instance ?? profileSource.custody.instance).owner.profile : undefined;
+  const profileId = (shared?.runtime?.instance ?? profileSource?.custody.instance)?.owner.profile.record.id;
+  const keepTab = (id: string) => {
+    authority.assertOperational(); const target = tabs.get(id);
+    if (target.page.window !== host) throw refused('state_changed');
+    authority.keep(target);
+  };
   let openingHome: Promise<void> | undefined;
   let revision = 0, loaded = false, prepared = false, disposed = false;
   let lastSidebarTabs: string | null = null;
@@ -183,7 +192,8 @@ export function registerShellIPC(host: WindowHost, tabs: TabRegistry, authority:
     // Send the tab in front first, and keep titles and history aligned with that order.
     const ordered = selected && targets.includes(selected) ? [selected, ...targets.filter(target => target !== selected)] : targets;
     const value: Event = { ui: 1, event: 'state', revision: ++revision,
-      tabs: ordered.map(target => structuredClone(tabs.state(target))),
+      ...(profileId ? { profile: profileId } : {}),
+      tabs: ordered.map(target => ({ ...tabs.state(target), ...authority.activity(target) })),
       tabChrome: ordered.map(tabChrome),
       ...(nativePresentation ? { profileTabs: [...nativePresentation.profiles.values()]
         .flatMap(member => member.ready() ? [{ id: member.id, instance: member.instance, tabs: member.sidebarTabs() }] : []) } : {}),
@@ -215,7 +225,8 @@ export function registerShellIPC(host: WindowHost, tabs: TabRegistry, authority:
         else assertHostCustody(profileSource.custody);
       },
       sidebarTabs: () => tabs.all().filter(target => target.page.window === host)
-        .slice(0, 7).map(target => ({ id: target.id, title: tabChrome(target).title })),
+        .slice(0, 7).map(target => ({ id: target.id, title: tabChrome(target).title, ...authority.activity(target) })),
+      keepTab,
       assertTab(id) {
         if (tabs.get(id).page.window !== host) throw refused('tab_not_found');
       },
@@ -285,6 +296,15 @@ export function registerShellIPC(host: WindowHost, tabs: TabRegistry, authority:
             host.window.close();
           });
           else await tabs.closeWindow(host);
+        } else if (request.method === 'keep_tab') {
+          const { profile, tab } = request.params;
+          if (profile === profileId) keepTab(tab);
+          else {
+            // Look up only a live member of this native window. Keeping is not a profile switch.
+            const member = [...(nativePresentation?.profiles.values() ?? [])].find(value => value.id === profile);
+            if (!member?.ready()) throw refused('state_changed');
+            member.assertRetained(); member.keepTab(tab);
+          }
         } else if (request.method === 'close_tab') {
           // The person closes any tab of this window at once, in front or not.
           await tabs.close(request.params.tab, host);

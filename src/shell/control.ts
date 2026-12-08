@@ -17,10 +17,9 @@ const button = (id: string) => element<HTMLButtonElement>(id);
 const address = element<HTMLInputElement>('address');
 let state: State | undefined, selected = '', synchronized = false, pending = 0, recoveryTab = '';
 let syncTask: Promise<void> | undefined, newestRevision = 0, selecting = false;
-let tabOrder: string[] = [], focusKey = '', focusOwed = false;
+let tabOrder: string[] = [], focusOwed = false;
 const requests = new Set<string>();
 const profileList = element('profile-list'), tabList = element('tabs');
-let tabListKey = '';
 const profileStatus = element('profile-status'), alert = element('problem');
 let profiles: ProfileNavigationState | undefined, changingProfile = false, refreshingProfiles = false, profileRevision = 0;
 let openingProfileKey = '';
@@ -30,12 +29,54 @@ function profileLabel(id: string): string {
   if (/^seqoya-[0-9a-f]{32}$/.test(id)) return `Seqoya · ${id.slice(-8)}`;
   return id.split('-').map(word => word ? word[0]!.toUpperCase() + word.slice(1) : '').join(' ');
 }
-/** The title sits in a span of its own, which a flex button needs to end it in an ellipsis. */
-function titled(node: HTMLButtonElement, title: string): void {
-  const label = document.createElement('span');
-  label.textContent = title;
-  node.replaceChildren(label);
-  node.title = title;
+type Row = Pick<Contract<'browser.ShellTab'>, 'agents' | 'closing'> & { id: string; title: string };
+function activityWords(row?: Pick<Row, 'agents' | 'closing'>) {
+  const agents = row?.agents ?? [], name = row?.closing ?? agents[0];
+  if (!name) return;
+  const words = row?.closing ? 'is about to close this tab' : agents.length === 1 ? 'is working in this tab' : `and ${agents.length - 1} more are working in this tab`;
+  const text = `${name} ${words}`;
+  return { name, words, tooltip: !row?.closing && agents.length > 1 ? [text, ...agents].join('\n') : text };
+}
+function makeButton(className: string) {
+  const node = document.createElement('button'); node.type = 'button'; node.className = className; return node;
+}
+/** Update controls in place: an activity pulse or another tab's hint must not disturb focus. */
+function tabRows(list: HTMLElement, rows: Row[], profile: string | undefined, own: boolean, select: (tab: string) => void) {
+  const old = new Map(Array.from(list.children, el => [(el as HTMLElement).dataset.tab!, el as HTMLElement]));
+  let next = list.firstElementChild;
+  for (const item of rows) {
+    const title = item.title || 'New tab', said = activityWords(item);
+    let row = old.get(item.id); old.delete(item.id);
+    if (!row) {
+      row = document.createElement('div'); row.className = 'tab-row'; row.dataset.tab = item.id;
+      const node = makeButton('tab'); node.dataset.key = item.id; node.dir = 'auto'; node.append(document.createElement('span')); row.append(node);
+      if (own) {
+        const close = makeButton('icon tab-close'); close.textContent = '×'; close.title = 'Close tab'; close.dataset.key = 'close-' + item.id;
+        close.onclick = () => { void send({ method: 'close_tab', params: { tab: item.id } }); }; row.append(close);
+      }
+    }
+    const node = row.firstElementChild as HTMLButtonElement, label = node.firstElementChild!;
+    if (label.textContent !== title) label.textContent = title;
+    node.title = said ? `${title}\n${said.tooltip}` : title; node.onclick = () => select(item.id);
+    if (own && item.id === selected) node.setAttribute('aria-current', 'page'); else node.removeAttribute('aria-current');
+    node.setAttribute('aria-disabled', String(own ? !synchronized || selecting || pending > 0 : changingProfile));
+    row.classList.toggle('agent', !!said);
+    const close = row.querySelector<HTMLButtonElement>('.tab-close');
+    if (close) { close.setAttribute('aria-label', 'Close tab: ' + title); close.setAttribute('aria-disabled', String(!synchronized || selecting)); }
+    let hint = row.querySelector<HTMLDivElement>('.closing');
+    if (item.closing && profile) {
+      if (!hint) {
+        hint = document.createElement('div'); hint.className = 'closing'; const heading = document.createElement('span'); heading.textContent = 'About to close';
+        const keep = makeButton('keep'); keep.textContent = 'Leave tab open'; keep.dataset.key = 'keep-' + item.id;
+        hint.append(heading, keep); row.append(hint);
+      }
+      const keep = hint.lastElementChild as HTMLButtonElement;
+      keep.setAttribute('aria-label', 'Leave tab open: ' + title); keep.disabled = !synchronized;
+      keep.onclick = () => { void send({ method: 'keep_tab', params: { profile, tab: item.id } }); };
+    } else hint?.remove();
+    if (row !== next) list.insertBefore(row, next); next = row.nextElementSibling;
+  }
+  for (const row of old.values()) row.remove();
 }
 function updateProfileControls(): void {
   profileList.setAttribute('aria-busy', String(changingProfile));
@@ -94,7 +135,6 @@ function renderProfiles(): void {
     if (active) inactiveTabs?.remove();
     else {
       const links = chrome.get(key) ?? [];
-      const signature = JSON.stringify(links);
       if (!inactiveTabs) {
         inactiveTabs = document.createElement('div');
         inactiveTabs.className = 'tabs inactive-tabs';
@@ -102,25 +142,15 @@ function renderProfiles(): void {
         row.append(inactiveTabs);
       }
       inactiveTabs.setAttribute('aria-label', 'Open tabs in ' + name);
-      if (inactiveTabs.dataset.tabs !== signature) {
-        inactiveTabs.dataset.tabs = signature;
-        inactiveTabs.replaceChildren(...links.map(link => {
-          const node = document.createElement('button');
-          node.type = 'button';
-          node.className = 'tab';
-          titled(node, link.title || 'New tab');
-          node.dir = 'auto';
-          node.dataset.key = link.id;
-          node.onclick = () => { void profileAction({ method: 'open', profile: entry.id, instance: entry.instance, tab: link.id }); };
-          return node;
-        }));
-      }
+      tabRows(inactiveTabs, links, entry.id, false, tab => {
+        void profileAction({ method: 'open', profile: entry.id, instance: entry.instance, tab });
+      });
     }
     if (opening && profileStatus.parentElement !== row) row.append(profileStatus);
     if (row !== next) profileList.insertBefore(row, next);
     next = row.nextElementSibling;
   }
-  if (focused && focused !== document.activeElement && profileList.contains(focused))
+  if (document.hasFocus() && focused && focused !== document.activeElement && profileList.contains(focused))
     focused.focus({ preventScroll: true });
 }
 async function profileAction(request: ProfileNavigationRequest): Promise<void> {
@@ -176,9 +206,7 @@ function accept(value: State, snapshot = false) {
   if (state && value.revision <= state.revision) { if (snapshot && value.revision === state.revision) synchronized = state.revision >= newestRevision; render(); return; }
   if (!snapshot && state && value.revision !== state.revision + 1) { synchronized = false; render(); void resync(); return; }
   const canLoadProfiles = value.profileNavigationReady && !state?.profileNavigationReady;
-  const tabsChanged = JSON.stringify(state?.profileTabs) !== JSON.stringify(value.profileTabs);
   state = value; synchronized = value.revision >= newestRevision;
-  if (tabsChanged && profiles) renderProfiles();
   const front = value.tabs[0]; // authoritative versioned native selection, never a reply
   if (!front || front.tab !== selected || front.pageAvailability === 'ready') recoveryTab = '';
   selected = front?.tab ?? '';
@@ -201,9 +229,10 @@ function requestId() {
 }
 async function send(command: Command) {
   const { method, params } = command;
-  const priority = method === 'close_tab' || method === 'close_window';
+  const keep = method === 'keep_tab';
+  const priority = keep || method === 'close_tab' || method === 'close_window';
   const key = `${'tab' in params ? params.tab : ''}:${method}`;
-  if ((method !== 'close_window' && (!synchronized || selecting)) || requests.has(key) || (pending > 0 && !priority)) return;
+  if ((method !== 'close_window' && (!synchronized || (selecting && !keep))) || requests.has(key) || (pending > 0 && !priority)) return;
   const foreground = ['select', 'new_tab', 'close_tab'].includes(method);
   if (foreground) selecting = true;
   pending++; requests.add(key); problem(''); render();
@@ -218,40 +247,30 @@ function render() {
   const tab = current();
   const enabled = synchronized && !selecting, idleRequest = enabled && pending === 0;
   const focus = document.activeElement as HTMLElement | null;
-  if (focus && focus !== document.body) focusKey = focus.dataset.key ?? '';
+  const hadFocus = document.hasFocus() && !!focus && focus !== document.body;
+  renderProfiles();
   const entries = tabOrder.flatMap(id => {
     const index = state?.tabs.findIndex(tab => tab.tab === id) ?? -1;
-    if (index < 0) return [];
-    const title = state?.tabChrome?.[index]?.title || 'New tab';
-    return [{ id, title }];
+    if (!state || index < 0) return [];
+    return [{ ...state.tabs[index]!, id, title: state.tabChrome?.[index]?.title || 'New tab' }];
   });
-  const listKey = JSON.stringify({ entries, selected, enabled, idleRequest });
-  if (tabListKey !== listKey) {
-    tabListKey = listKey;
-    tabList.replaceChildren(...entries.map(entry => {
-      const row = document.createElement('div');
-      row.className = 'tab-row';
-      const node = document.createElement('button');
-      node.type = 'button';
-      node.className = 'tab';
-      titled(node, entry.title);
-      node.dir = 'auto';
-      node.dataset.key = entry.id;
-      if (entry.id === selected) node.setAttribute('aria-current', 'page');
-      node.setAttribute('aria-disabled', String(!idleRequest));
-      node.onclick = () => { if (entry.id !== selected) void send({ method: 'select', params: { tab: entry.id } }); };
-      const close = document.createElement('button');
-      close.type = 'button';
-      close.className = 'icon tab-close';
-      close.textContent = '×';
-      close.title = 'Close tab';
-      close.setAttribute('aria-label', 'Close tab: ' + entry.title);
-      close.setAttribute('aria-disabled', String(!enabled));
-      close.dataset.key = 'close-' + entry.id;
-      close.onclick = () => { void send({ method: 'close_tab', params: { tab: entry.id } }); };
-      row.append(node, close);
-      return row;
-    }));
+  const profile = state?.profile;
+  tabRows(tabList, entries, profile, true, id => { if (id !== selected) void send({ method: 'select', params: { tab: id } }); });
+  const said = activityWords(tab);
+  document.querySelector('.toolbar')!.classList.toggle('agent', !!said);
+  fact('agent-name', said?.name ?? ''); fact('agent-words', said?.words ?? '');
+  element('activity').title = said?.tooltip ?? '';
+  fact('activity-announcement', said ? `${said.name} ${said.words}` : '');
+  const keep = button('keep'); keep.hidden = !tab?.closing || !profile; keep.disabled = !synchronized;
+  keep.onclick = () => { if (profile && tab) void send({ method: 'keep_tab', params: { profile, tab: tab.tab } }); };
+  const hints = new Map<string, string>();
+  for (const item of entries) if (item.closing && item.id !== selected) hints.set(item.id, item.title);
+  for (const card of state?.profileTabs ?? []) if (card.id !== profile)
+    for (const item of card.tabs) if (item.closing) hints.set(item.id, item.title || 'New tab');
+  const region = element('closing-announcements');
+  for (const node of region.querySelectorAll<HTMLElement>('[data-tab]')) if (!hints.delete(node.dataset.tab!)) node.remove();
+  for (const [id, title] of hints) {
+    const node = document.createElement('span'); node.dataset.tab = id; node.textContent = 'About to close: ' + title; region.append(node);
   }
   fact('empty', tab ? '' : 'No open tabs');
   fact('availability', tab ? 'Page ' + tab.pageAvailability : '');
@@ -272,12 +291,14 @@ function render() {
   element('recovery').hidden = !offersRecovery;
   element('recovery-confirmation').hidden = !offersRecovery || recoveryTab !== tab?.tab;
   button('recover').disabled = button('recover-confirm').disabled = !idleRequest || !offersRecovery;
-  const kept = focusKey ? [...document.querySelectorAll<HTMLElement>('[data-key]')].find(node => node.dataset.key === focusKey) : undefined;
-  if (kept) { kept.focus(); focusOwed = false; }
-  else if ((focus && focus !== document.body) ? !focus.isConnected || focus.closest('[hidden]') : focusOwed) {
+  // Reordering a surviving row can blur its button. Restore it only if the shell itself still has focus.
+  if (hadFocus && document.hasFocus() && focus.isConnected && !focus.closest('[hidden]') &&
+      document.activeElement === document.body && !focus.matches(':disabled')) focus.focus({ preventScroll: true });
+  if (document.hasFocus() && ((hadFocus && (!focus.isConnected || focus.closest('[hidden]'))) ||
+      (focusOwed && document.activeElement === document.body))) {
     // The control that had focus left the window. The selected tab's title takes focus, or New tab without a tab (BRW-D59).
     const next = tabList.querySelector<HTMLElement>('.tab[aria-current="page"]') ?? button('new');
-    next.focus();
+    next.focus({ preventScroll: true });
     focusOwed = document.activeElement !== next;
   } else focusOwed = false;
 }

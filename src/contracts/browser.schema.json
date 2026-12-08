@@ -762,6 +762,16 @@
         },
         "pageAvailability": {
           "$ref": "urn:arbol-browser:contract:2#/$defs/Availability"
+        },
+        "agents": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "urn:arbol-browser:contract:2#/$defs/ClientLabel"
+          }
+        },
+        "closing": {
+          "$ref": "urn:arbol-browser:contract:2#/$defs/ClientLabel"
         }
       },
       "required": [
@@ -1065,6 +1075,43 @@
             "params"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ui": {
+              "const": 1
+            },
+            "id": {
+              "$ref": "urn:arbol-browser:contract:2#/$defs/RequestId"
+            },
+            "method": {
+              "const": "keep_tab"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "tab": {
+                  "$ref": "urn:arbol-browser:contract:2#/$defs/TabId"
+                },
+                "profile": {
+                  "$ref": "urn:arbol-browser:contract:2#/$defs/ProfileId"
+                }
+              },
+              "required": [
+                "tab",
+                "profile"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "ui",
+            "id",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
         }
       ]
     },
@@ -1199,6 +1246,16 @@
                     "title": {
                       "type": "string",
                       "maxLength": 160
+                    },
+                    "agents": {
+                      "type": "array",
+                      "maxItems": 32,
+                      "items": {
+                        "$ref": "urn:arbol-browser:contract:2#/$defs/ClientLabel"
+                      }
+                    },
+                    "closing": {
+                      "$ref": "urn:arbol-browser:contract:2#/$defs/ClientLabel"
                     }
                   },
                   "required": [
@@ -1216,6 +1273,9 @@
             ],
             "additionalProperties": false
           }
+        },
+        "profile": {
+          "$ref": "urn:arbol-browser:contract:2#/$defs/ProfileId"
         }
       },
       "required": [

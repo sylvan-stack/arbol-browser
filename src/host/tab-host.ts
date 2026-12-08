@@ -9,7 +9,8 @@ import { refused, userURL, assertTabRegistry, type AgentOpenScope, type TabLifec
 import { assertPageRetirement, assertPageSurface, assertWindowHost, type PageRetirement, type PageSurface, type WindowHost } from './windows.js';
 import { ActionQueue, type ActionExecution } from './actions.js';
 import { DeliveryAuthority, responseBytes, type DeliveryProof } from './delivery.js';
-import { projectAgentTabs } from './projections.js';
+import { TabActivity } from './tab-activity.js';
+import { clientLabel, projectAgentTabs } from './projections.js';
 import { assertShellRegistration, type ShellAuthority, type ShellRegistration } from './shell-ipc.js';
 import { assertNativeFailureBoundary, type NativeFailureBoundary } from '../runtime/bootstrap.js';
 import { assertHostLifecycle, type HostControlPort, type HostLifecycle } from '../runtime/lifecycle.js';
@@ -250,6 +251,12 @@ export function createTabHost(boundary: NativeFailureBoundary, documents: import
   const tabs = () => { if (!registry) throw unavailable('browser'); assertTabRegistry(registry); return registry; };
   const prepared = () => { assertNativeFailureBoundary(boundary); if (phase === 'closed') throw unavailable('browser'); };
   const live = () => { prepared(); if (phase !== 'live' || !runtime || runtime.phase !== 'ready') throw unavailable('browser'); };
+  const activity = new TabActivity(() => authority.changed(), target => { live(); return tabs().close(target.id); });
+  const endActivity = new WeakMap<Request, () => void>();
+  const mark = (request: Request, target: TabTarget, recipient: string) => {
+    // Transport authorizes and execute rechecks the same authenticated request before queuing it.
+    if (!endActivity.has(request)) endActivity.set(request, activity.begin(target, recipient, clientLabel(authority.attachment(recipient).label)));
+  };
   const synchronous = (work: () => void) => {
     try { const returned: unknown = work(); if (returned !== undefined) return authority.exhausted(); }
     catch { return authority.exhausted(); }
@@ -299,7 +306,7 @@ export function createTabHost(boundary: NativeFailureBoundary, documents: import
     const args = params.arguments;
     if (!('tab' in args)) throw refused('tab_not_found');
     // Every connected agent of the profile reads, acts in and closes every open tab of it.
-    const target = authority.target(args.tab); authority.visible(target, recipient);
+    const target = authority.target(args.tab); authority.visible(target, recipient); mark(request, target, recipient);
     if (params.name === 'browser_tab_close') return;
     const stamp = authority.capture(target, recipient);
     if (!['browser_snapshot', 'browser_screenshot'].includes(params.name)) {
@@ -355,7 +362,11 @@ export function createTabHost(boundary: NativeFailureBoundary, documents: import
     },
     state: target => authority.state(target),
     invalidate(target): void {
-      if (authority.knowsTarget(target)) { authority.closeTab(target); return; }
+      if (authority.knowsTarget(target)) {
+        authority.closeTab(target);
+        // The registry has already retained the once-only retirement, including on a manual close.
+        activity.retiring(target, () => tabs().close(target.id)); return;
+      }
       const pending = initial.get(target);
       if (!pending || pending.page !== target.page) return authority.exhausted();
       const binding = target.page.binding();
@@ -439,7 +450,11 @@ export function createTabHost(boundary: NativeFailureBoundary, documents: import
       if (!authority.knowsTarget(target) || record.targets.has(target) || (opener && !record.targets.has(opener)) ||
           (!opener && record.root !== undefined)) return authority.exhausted();
       record.targets.set(target, { page: target.page, ...(opener ? { parent: opener } : {}) });
-      if (!opener) record.root = target;
+      if (!opener) {
+        record.root = target;
+        const request = requests.get(context)?.get(record.request); if (!request) return authority.exhausted();
+        mark(request, target, record.recipient);
+      }
     },
     failed: target => failOpen(record, target),
   });
@@ -460,7 +475,7 @@ export function createTabHost(boundary: NativeFailureBoundary, documents: import
     const reached = queue.reached(id);
     // Identity is gone before native/abort callbacks; the agent's work is synchronously
     // dropped before asynchronous settlement is joined.
-    authority.detach(id);
+    authority.detach(id); activity.disconnect(id);
     const pending: Promise<unknown>[] = pendingOpens.map(record => failOpen(record));
     for (const target of authority.targets()) authority.invalidate(target, id);
     for (const target of reached) pending.push(failures.stopped(target));
@@ -477,7 +492,7 @@ export function createTabHost(boundary: NativeFailureBoundary, documents: import
     },
     closeAdmission() {
       if (phase === 'closed') return;
-      phase = 'closed'; authority.closeAdmission(); synchronous(() => operations.shutdown());
+      phase = 'closed'; activity.stop(); authority.closeAdmission(); synchronous(() => operations.shutdown());
     }, disconnect,
     async settleDisconnect(id, deadline) {
       const cleanup = cleanups.get(id), pending = [...(tentativeWork.get(id) ?? [])];
@@ -527,6 +542,8 @@ export function createTabHost(boundary: NativeFailureBoundary, documents: import
   const shell = Object.freeze<ShellAuthority>({
     assertReady: prepared, assertOperational: live,
     subscribe: changed => authority.subscribe(changed), exhausted: () => authority.exhausted(),
+    activity: target => activity.view(target),
+    keep(target) { live(); activity.keep(target); },
     inTransition: target => authority.recovering(target) || failures.settling(target),
     execute(request, target): Promise<{ state: TabState }> {
       live();
@@ -713,11 +730,16 @@ export function createTabHost(boundary: NativeFailureBoundary, documents: import
             const target = authority.target(args.tab);
             if (params.name === 'browser_tab_close') {
               authority.visible(target, recipient);
-              const action = authority.opaque('act'), from = authority.life(target);
-              delivery.noteOutcome(context, request, { action, dispatchOutcome: 'outcome_unknown' });
-              await tabs().close(target.id);
+              const action = authority.opaque('act');
+              delivery.noteOutcome(context, request, { action, dispatchOutcome: 'not_dispatched' });
+              try { await activity.request(target, recipient, clientLabel(authority.attachment(recipient).label), signal, deadline); }
+              catch (error) {
+                if (authority.wasClosed(target) && authority.connected(recipient))
+                  delivery.noteOutcome(context, request, { action, dispatchOutcome: 'outcome_unknown' });
+                throw error;
+              }
               delivery.noteOutcome(context, request, { action, dispatchOutcome: 'completed' });
-              const receipt = authority.completedClose(target, recipient, request.id, action, from);
+              const receipt = authority.completedClose(target, recipient, request.id, action);
               value = { action, status: 'completed', tab: target.id, closed: true }; proof = { kind: 'close', receipt };
             } else {
               const mutation = !['browser_snapshot', 'browser_screenshot'].includes(params.name), stamp = authority.capture(target, recipient);
@@ -801,6 +823,7 @@ export function createTabHost(boundary: NativeFailureBoundary, documents: import
       return delivery.redactedFailure(context, request, mapped);
     },
     forget(context, request) {
+      endActivity.get(request)?.(); endActivity.delete(request);
       const record = opens.get(context)?.get(request.id);
       if (record && !record.committed) void failOpen(record).catch(() => boundary.fatal.fail('native_retirement_unavailable'));
       delivery.forget(context, request); opens.get(context)?.delete(request.id); requests.get(context)?.delete(request.id); staged.get(context)?.delete(request.id);
@@ -831,7 +854,7 @@ export function createTabHost(boundary: NativeFailureBoundary, documents: import
           void failures.stopped(status.target).catch(() => {});
       }
     },
-    fatal() { phase = 'closed'; return boundary.fatal.fail('native_boundary_unavailable'); },
+    fatal() { phase = 'closed'; activity.stop(); return boundary.fatal.fail('native_boundary_unavailable'); },
   });
   return Object.freeze<TabHost>({ authority, lifecycle, shell, control, dispatch,
     bind(registryValue, host, registration) {

@@ -226,7 +226,7 @@ function duration(request: Request): number {
   if (request.method === 'open') return 15000;
   switch (request.params.name) {
     case 'browser_info': case 'browser_tabs_list': return 2000;
-    case 'browser_tab_open': case 'browser_navigate': return 15000;
+    case 'browser_tab_open': case 'browser_navigate': case 'browser_tab_close': return 15000;
     default: return 5000;
   }
 }

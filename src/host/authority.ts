@@ -317,10 +317,10 @@ export class TabAuthority {
   completedOpen(target: TabTarget, recipient: string, request: string, action: string): CompletedTransition {
     return this.mint('open', target, recipient, request, action, this.capture(target, recipient).life);
   }
-  /** `from` is the page the tab had when the close was asked for. */
-  completedClose(target: TabTarget, recipient: string, request: string, action: string, from: PageLife): CompletedTransition {
-    const retired = target.page.retirement();
-    if (this.closes.get(target) !== from || !this.wasClosed(target) || this.entries.has(target) || !retired) throw refused('state_changed');
+  /** A hint follows its logical tab across page replacements. Bind the receipt to the page actually retired. */
+  completedClose(target: TabTarget, recipient: string, request: string, action: string): CompletedTransition {
+    const from = this.closes.get(target), retired = target.page.retirement();
+    if (!from || !this.wasClosed(target) || this.entries.has(target) || !retired) throw refused('state_changed');
     assertPageRetirement(target.page, retired); if (retired.phase !== 'retired') throw refused('state_changed');
     return this.mint('close', target, recipient, request, action, from);
   }
