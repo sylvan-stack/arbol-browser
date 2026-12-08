@@ -72,7 +72,7 @@ beneath `/Users/msix/Builds/sylvan-stack/arbol-browser/`, with the explicit
 verification command above.
 
 The five Control cases cover startup arbitration and listener observations,
-ungranted connection isolation and release, genuine renderer hang latching,
+distinct attachment IDs on connection and reconnect, genuine renderer hang latching,
 separate persistent website Sessions, and complete-close observations. Every
 selected case remains required. The gate binds bodies, support and inventory
 before and after use, exact sealed assembly and separate lane results. Control

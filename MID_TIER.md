@@ -95,12 +95,12 @@ agent admission; every previous host/Driver/release obligation remains.
 
 ABR-12 selects five current-host top-tier cases alongside every existing
 Foundation and pinned Native case. These add distinct signed-entry arbitration
-and listener, connection privacy/release, genuine hang-latch, persistent Session
+and listener, distinct attachment IDs, genuine hang-latch, persistent Session
 and normal complete-close oracles. Execution and its actual disposition belong
 to the ABR-12 hand-over; inventory changes supply no runtime pass.
 
-The ordinary Control entry has no admitted shell presentation/accessibility,
-Share/Take/Return or recovery-action oracle. Tools/ABR-30 inspection, action
+The ordinary Control entry has no admitted shell presentation/accessibility
+or recovery-action oracle. Tools/ABR-30 inspection, action
 effects and in-flight drain remain unavailable. Physical input, momentum, OS
 source drag, multilingual IME, dictation and Writing Tools retain separate scope.
 There is no reliable signed post-arm mutation seam, engine reader-transaction
