@@ -212,9 +212,9 @@ export interface TabHost {
   recovered(transition: RecoveryTransition, receipt: DocumentReceipt, assertCurrent: () => void): void;
   documentReady(target: TabTarget, receipt: DocumentReceipt): void;
 }
-interface ScopedTarget { page: PageSurface; parent?: TabTarget }
-/** One `browser_tab_open` call that has not been answered yet, with the tab it opened and the tabs
- * that tab's page opened meanwhile. A call that fails or is stopped leaves none of them. */
+interface ScopedTarget { page: PageSurface; preparation: AbortController; parent?: TabTarget }
+/** An unanswered open and its popup descendants. A call that fails or is stopped leaves none of
+ * them, except a tab the person kept. */
 interface PendingOpen {
   action: string; recipient: string; request: string; targets: Map<TabTarget, ScopedTarget>;
   cancelled: boolean; committed: boolean; root?: TabTarget;
@@ -246,7 +246,7 @@ export function createTabHost(boundary: NativeFailureBoundary, documents: import
   const opens = new Map<ConnectionContext, Map<string, PendingOpen>>();
   const requests = new Map<ConnectionContext, Map<string, Request>>();
   const staged = new Map<ConnectionContext, Map<string, StagedProof>>();
-  const tentativeWork = new Map<string, Set<Promise<void>>>(), retiring = new WeakMap<PageSurface, Promise<void>>();
+  const tentativeWork = new Map<string, Set<Promise<void>>>(), openingSignals = new WeakMap<TabTarget, AbortSignal>();
   const hash = (value: Uint8Array) => createHash('sha256').update(value).digest('hex');
   const tabs = () => { if (!registry) throw unavailable('browser'); assertTabRegistry(registry); return registry; };
   const prepared = () => { assertNativeFailureBoundary(boundary); if (phase === 'closed') throw unavailable('browser'); };
@@ -359,6 +359,7 @@ export function createTabHost(boundary: NativeFailureBoundary, documents: import
       initial.set(target, { page: target.page, closed: false });
       live();
       authority.register(target, state); initial.delete(target);
+      return () => activity.isKept(target);
     },
     state: target => authority.state(target),
     invalidate(target): void {
@@ -380,8 +381,12 @@ export function createTabHost(boundary: NativeFailureBoundary, documents: import
       if (!pending?.closed || pending.page !== target.page) return authority.exhausted(); initial.delete(target);
     },
     async prepare(target, url) {
-      live(); const life = authority.life(target);
-      await queue.prepare(target, life, async (signal, assertCurrent) => {
+      live(); const life = authority.life(target), opening = openingSignals.get(target);
+      openingSignals.delete(target);
+      await queue.prepare(target, life, async (queued, guard) => {
+        const signal = opening ? AbortSignal.any([opening, queued]) : queued;
+        const assertCurrent = () => { guard(); if (signal.aborted) throw refused('state_changed'); };
+        assertCurrent();
         if (operations.preparePage) {
           const consume = await operations.preparePage(target, assertCurrent);
           assertCurrent(); consume();
@@ -401,39 +406,23 @@ export function createTabHost(boundary: NativeFailureBoundary, documents: import
     }).catch(() => {});
     return work;
   };
-  /** Closes a tab of an open call that failed or was stopped. Its agent was never told of the tab. */
-  const closeScoped = (record: PendingOpen, target: TabTarget): Promise<void> => {
-    const original = record.targets.get(target);
-    if (!original) return Promise.reject(unavailable('browser'));
-    if (target.page !== original.page) {
-      // The person has recovered the tab meanwhile and so taken it up. It stays.
-      const receipt = original.page.retirement();
-      if (!receipt) return authority.exhausted(); assertPageRetirement(original.page, receipt);
-      if (receipt.phase !== 'retired') return authority.exhausted();
-      return Promise.resolve();
-    }
-    const previous = retiring.get(original.page); if (previous) return previous;
-    let resolve!: () => void, reject!: (error: unknown) => void;
-    const completion = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
-    retiring.set(original.page, completion); // before native/selection callbacks
-    let work: Promise<void>;
-    try { work = tabs().close(target.id); }
-    // A tab that is gone already, or whose window is closing, is retired by that close.
-    catch (error) { work = error instanceof BrowserFailure && error.detail.code === 'tab_not_found' ? Promise.resolve() : Promise.reject(error); }
-    void work.then(resolve, reject);
-    return trackCleanup(record.recipient, completion);
+  /** Fence the opener's own preparation even if the person kept its tab. Only an actual
+   * retirement is joined; retaining a tab never creates a close or open receipt. */
+  const discardScoped = async (target: TabTarget, original: ScopedTarget): Promise<void> => {
+    original.preparation.abort();
+    await tabs().discardFailedOpen(target, original.page);
   };
   const failOpen = (record: PendingOpen, failed?: TabTarget): Promise<void> => {
     const whole = failed === undefined || failed === record.root;
     if (whole) record.cancelled = true; // fence the real budget before callbacks
     else if (failed) record.failedRoots.add(failed);
-    const affected = [...record.targets.keys()].filter(target => {
+    const affected = [...record.targets].filter(([target]) => {
       if (whole || target === failed) return true;
       let parent = record.targets.get(target)?.parent;
       while (parent) { if (parent === failed) return true; parent = record.targets.get(parent)?.parent; }
       return false;
     });
-    return Promise.all(affected.map(target => closeScoped(record, target))).then(() => {});
+    return trackCleanup(record.recipient, Promise.all(affected.map(([target, original]) => discardScoped(target, original))).then(() => {}));
   };
   const scopeFor = (context: ConnectionContext, record: PendingOpen): AgentOpenScope => Object.freeze<AgentOpenScope>({
     assertCurrent(source) {
@@ -449,7 +438,9 @@ export function createTabHost(boundary: NativeFailureBoundary, documents: import
     registered(target, opener) {
       if (!authority.knowsTarget(target) || record.targets.has(target) || (opener && !record.targets.has(opener)) ||
           (!opener && record.root !== undefined)) return authority.exhausted();
-      record.targets.set(target, { page: target.page, ...(opener ? { parent: opener } : {}) });
+      const preparation = new AbortController();
+      openingSignals.set(target, preparation.signal);
+      record.targets.set(target, { page: target.page, preparation, ...(opener ? { parent: opener } : {}) });
       if (!opener) {
         record.root = target;
         const request = requests.get(context)?.get(record.request); if (!request) return authority.exhausted();
@@ -799,7 +790,8 @@ export function createTabHost(boundary: NativeFailureBoundary, documents: import
       } else delivery.commitFailure(context, request, bytes);
     },
     redactedFailure(context, request, error) {
-      // A failed open leaves no tab behind. Start closing its tabs now; forget remains a backstop.
+      // A failed open leaves no tab behind, except one the person kept. Start closing its tabs
+      // now; forget remains a backstop.
       const open = opens.get(context)?.get(request.id);
       if (open && !open.committed) void failOpen(open).catch(() => boundary.fatal.fail('native_retirement_unavailable'));
       let mapped = error;
@@ -841,7 +833,7 @@ export function createTabHost(boundary: NativeFailureBoundary, documents: import
       live(); delivery.assertContext(context);
       if (context.endpoint === 'management') return; // lookup ACK is not cancellation/rollback proof
       const recipient = client(context), status = queue.status(recipient, request), open = opens.get(context)?.get(request);
-      if (open) {
+      if (open && !open.committed) {
         void failOpen(open).catch(() => boundary.fatal.fail('native_retirement_unavailable'));
         authority.changed();
       }

@@ -22,7 +22,8 @@ export interface AgentOpenScope {
 export interface TabLifecycle {
   assertAdmission(): void;
   connected(client: string): boolean;
-  register(target: TabTarget, initial: TabState): void;
+  /** The returned predicate says whether the person kept the tab; a failed open then leaves it. */
+  register(target: TabTarget, initial: TabState): () => boolean;
   state(target: TabTarget): TabState;
   invalidate(target: TabTarget): void;
   removed(target: TabTarget): void;
@@ -59,6 +60,8 @@ export interface TabRegistry {
   /** Closes a tab, for the person and for an agent alike. A tab that is already closing answers
    * with the same close. With `window`, the tab must belong to that window. */
   close(id: string, window?: WindowHost): Promise<void>;
+  /** Roll back only this opening's original page, unless the person kept the tab. */
+  discardFailedOpen(target: TabTarget, original: PageSurface): Promise<void>;
   retireWindowTabs(window: WindowHost): Promise<void>;
   closeWindow(window: WindowHost): Promise<void>;
   /** From here until the returned function runs, an agent's changing action runs in the tab: the
@@ -83,7 +86,7 @@ export function createTabRegistry(lifecycle: TabLifecycle): TabRegistry {
   const selection = new Map<WindowHost, TabTarget>();
   interface PendingRetirement { promise: Promise<void>; ready: Promise<void>; start(): void }
   const retirements = new WeakMap<TabTarget, PendingRetirement>();
-  const registered = new WeakSet<TabTarget>();
+  const registered = new WeakMap<TabTarget, () => boolean>();
   const registrationAttempted = new WeakSet<TabTarget>();
   const windowClosures = new WeakMap<WindowHost, Promise<void>>();
   interface PopupBudget { count: number; client: string; active: boolean; scope?: AgentOpenScope }
@@ -144,6 +147,21 @@ export function createTabRegistry(lifecycle: TabLifecycle): TabRegistry {
   }
   function retire(target: TabTarget): Promise<void> {
     const pending = prepareRetirement(target); pending.start(); return pending.promise;
+  }
+  function discardFailedOpen(target: TabTarget, original: PageSurface): Promise<void> {
+    if (target.page !== original) {
+      // Recovery replaced this opening's page; its authentic retirement is the cleanup.
+      const receipt = original.retirement();
+      if (!receipt) return lifecycle.exhausted(); assertPageRetirement(original, receipt);
+      if (receipt.phase !== 'retired') return lifecycle.exhausted();
+      return Promise.resolve();
+    }
+    const pending = retirements.get(target);
+    if (pending) return pending.promise; // join a genuine close, including one already finished
+    if (tabs.get(target.id) !== target) return lifecycle.exhausted();
+    // The person kept this tab: its failed open closes nothing. The person can still close it.
+    if (registered.get(target)?.()) return Promise.resolve();
+    return retire(target);
   }
   async function retireWindowTabs(window: WindowHost): Promise<void> {
     assertWindowHost(window);
@@ -210,8 +228,8 @@ export function createTabRegistry(lifecycle: TabLifecycle): TabRegistry {
     if (budget && (!budget.active || budget.count >= 10 || budget.client !== client)) throw refused('request_refused');
     scopeCurrent();
     if (budget) budget.count++; // shared by every descendant; includes the initial agent-open tab
-    const physical = { page: window.createPage(), agentNavigation: false };
-    if (client) openingForAgent.add(physical.page);
+    const original = window.createPage(), physical = { page: original, agentNavigation: false };
+    if (client) openingForAgent.add(original);
     const target: TabTarget = Object.freeze({ id: tabId(() => lifecycle.exhausted()), get page() { return physical.page; },
       get agentNavigation() { return physical.agentNavigation; } });
     bindings.set(target, physical);
@@ -221,7 +239,7 @@ export function createTabRegistry(lifecycle: TabLifecycle): TabRegistry {
     try {
       const register = () => {
         registrationAttempted.add(target);
-        lifecycle.register(target, initial); registered.add(target);
+        registered.set(target, lifecycle.register(target, initial));
         if (budget?.scope) {
           const result: unknown = budget.scope.registered(target, opener);
           if (result !== undefined) return lifecycle.exhausted(); scopeCurrent(target);
@@ -250,12 +268,14 @@ export function createTabRegistry(lifecycle: TabLifecycle): TabRegistry {
       if (client && !lifecycle.connected(client)) throw refused('state_changed');
       lifecycle.changed(); return target;
     } catch (error) {
-      // A tab whose open failed was reported to nobody and does not stay. Retirement failures remain profile-fatal.
+      // A tab whose open failed does not stay, unless the person kept it meanwhile: it is listed
+      // from registration on. A kept tab does not turn a failed open into a success. The scope
+      // also cleans up its own popup descendants. Retirement failures remain profile-fatal.
       if (registered.has(target) && budget?.scope) await budget.scope.failed(target);
-      else if (tabs.has(target.id) && !closing.has(target)) await retire(target);
+      else await discardFailedOpen(target, original);
       throw error;
     } finally {
-      openingForAgent.delete(physical.page);
+      openingForAgent.delete(original);
       if (budget && !inheritedBudget) finishBudget(budget);
     }
   }
@@ -324,7 +344,7 @@ export function createTabRegistry(lifecycle: TabLifecycle): TabRegistry {
       if (pending) return pending.promise;
       state(target); return retire(target);
     },
-    retireWindowTabs,
+    discardFailedOpen, retireWindowTabs,
     closeWindow(window: WindowHost) {
       const pending = windowClosures.get(window); if (pending) return pending;
       assertWindowHost(window);

@@ -976,7 +976,7 @@
       "description": "Emit every x-tools name once with self-contained input and successful result schemas. The screenshot description states that capture is unavailable in the first release."
     },
     "StoredRuntimeRecord": {
-      "description": "For predecessor evidence only. A Build 5e record is not a live contract-2 response or startup credential.",
+      "description": "For predecessor evidence only. A contract-1 record of an installed Build up to 5e is not a live contract-2 response or startup credential.",
       "oneOf": [
         {
           "$ref": "urn:arbol-browser:wire:1#/$defs/RuntimeRecord"
@@ -1019,7 +1019,9 @@
               "pattern": "^[0-9]+$"
             },
             "build": {
-              "const": "5e"
+              "type": "string",
+              "maxLength": 2,
+              "pattern": "^(?:[1-9a-f]|[1-4][0-9a-f]|5[0-9a-e])$"
             },
             "contract": {
               "const": 1
@@ -1061,7 +1063,7 @@
       ]
     },
     "StoredComponentInfo": {
-      "description": "For predecessor evidence only. A Build 5e record is not a live contract-2 response or startup credential.",
+      "description": "For predecessor evidence only. A contract-1 record of an installed Build up to 5e is not a live contract-2 response or startup credential.",
       "oneOf": [
         {
           "$ref": "urn:arbol-browser:wire:1#/$defs/ComponentInfo"
@@ -1077,7 +1079,9 @@
               "maxLength": 40
             },
             "build": {
-              "const": "5e"
+              "type": "string",
+              "maxLength": 2,
+              "pattern": "^(?:[1-9a-f]|[1-4][0-9a-f]|5[0-9a-e])$"
             },
             "contract": {
               "const": 1
