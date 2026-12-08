@@ -118,7 +118,7 @@ export async function transportBoundary(context) {
     await assert.rejects(connectRuntime(location, record, 'agent', { ...selection, explicit: true }, platform, now() + 2000));
     const hello = overrides => ({ wire: 1, id: opaque('req'), method: 'hello', params: {
       profile: record.profile, profileInstance: record.profileInstance, instance: record.instance,
-      nonce: record.nonce, contract: 1, label: 'Fictional fixture', ...overrides } });
+      nonce: record.nonce, contract: 2, label: 'Fictional fixture', ...overrides } });
     const wrongNonce = await rawConnection(location.agent); connections.push(wrongNonce);
     wrongNonce.send(hello({ nonce: Buffer.alloc(32, 7).toString('base64url') }));
     await bounded(wrongNonce.closed);

@@ -312,15 +312,12 @@
       "file": "tests/top/test_control_boundary.mjs",
       "tier": "top",
       "status": "retained",
-      "reason": "observer/client confusion leaks authority or disconnect fails to remove controller",
-      "oracle": "Distinct genuine attachments; ungranted client sees no private/owner-created tabs and cannot release them. Owner release returns private projection with new generation and rejects stale close. Reconnect sees no inherited grant; prior-owner cleanup itself remains unavailable without an independent granted observer/shell oracle.",
-      "incrementalValue": "current signed host protected transport and native handoff, distinct from retained native fixture",
+      "reason": "a host reuses an attachment ID across connections",
+      "oracle": "Two concurrent agent connections have distinct attachment IDs; after disconnecting the first, the new connection does not reuse its ID.",
+      "incrementalValue": "actual signed host assigns the attachment IDs",
       "origins": [
-        "BRW-2.1",
-        "BRW-2.2",
-        "BRW-2.9",
-        "BRW-2.12",
-        "BRW-3.14"
+        "BRW-2.27",
+        "BRW-3.18"
       ]
     },
     {
@@ -328,9 +325,9 @@
       "file": "tests/top/test_control_recovery.mjs",
       "tier": "top",
       "status": "retained",
-      "reason": "hung page stays available or exposes stale control after heartbeat fault",
+      "reason": "hung page stays ready for input after a heartbeat fault",
       "oracle": "loopback page reports ready then separate long-poll arm causes genuine renderer spin; receiver list eventually latches non-ready fault; no self-recovery",
-      "incrementalValue": "current host independent heartbeat and ownership integration",
+      "incrementalValue": "current host heartbeat, fault latching and input readiness",
       "origins": [
         "BRW-2.17",
         "BRW-4.5",
@@ -343,12 +340,11 @@
       "tier": "top",
       "status": "retained",
       "reason": "real Sessions share cookies/storage or lose persisted data across close/reopen",
-      "oracle": "two live originals and loopback server records separate cookie/localStorage tokens; complete clean close/restart preserves only intended profile token and private authority",
+      "oracle": "two live originals and loopback server records separate cookie/localStorage tokens; complete clean close/restart preserves each profile's own cookie and stored value",
       "incrementalValue": "actual Electron persistent website Sessions",
       "origins": [
         "BRW-1.4",
-        "BRW-1.5",
-        "BRW-2.10"
+        "BRW-1.5"
       ]
     },
     {
@@ -417,7 +413,7 @@
     },
     {
       "id": "control-required-gaps",
-      "reason": "physical native keys/click/wheel/momentum and OS drag; live IME/dictation/Writing Tools/configured text services; actual shell Take/Return/share/revoke/focus/presentation/accessible control oracle; Tools inspection/action drain and in-flight model effects; reliable signed post-arm mutation seam; no synthetic monitor or earlier signature rejection substituted; engine reader transaction fault corpus lacking independently admitted engine-access oracle; main-dead surviving-helper custody and blocked-main dual-watchdog fault routes pending concrete external phase control; genuine lost acknowledgement and authentic failed-launch replay route; cross-site/OOPIF replacement with independent current-view observations; explicit shell recovery action unavailable under present external interface; signed profile removal with a deterministic already-waiting starter: no admitted external phase oracle yet. Foundation checks the explicit flag, default protection and real Owner contention"
+      "reason": "physical native keys/click/wheel/momentum and OS drag; live IME/dictation/Writing Tools/configured text services; actual shell focus/presentation/accessible control oracle; Tools inspection/action drain and in-flight model effects; reliable signed post-arm mutation seam; no synthetic monitor or earlier signature rejection substituted; engine reader transaction fault corpus lacking independently admitted engine-access oracle; main-dead surviving-helper custody and blocked-main dual-watchdog fault routes pending concrete external phase control; genuine lost acknowledgement and authentic failed-launch replay route; cross-site/OOPIF replacement with independent current-view observations; explicit shell recovery action unavailable under present external interface; signed profile removal with a deterministic already-waiting starter: no admitted external phase oracle yet. Foundation checks the explicit flag, default protection and real Owner contention"
     }
   ],
   "qualificationOwners": {

@@ -15,12 +15,11 @@ export async function controlHealthBoundary(c) {
     }, 8000);
     await save(c.output + '/fault-observed.json', { armedAt, observedAt: performance.now(), originalTab: opened.tab, fault });
     assert.equal(fault.pageAvailability, 'unresponsive', 'Generic unavailability is not proof of the injected hang diagnosis');
-    assert.equal(fault.controller, 'user'); assert.equal(fault.inputReady, false);
-    assert.equal(fault.observationSuspended, true); assert.ok(fault.controlGeneration > opened.tab.controlGeneration);
+    assert.equal(fault.inputReady, false);
     await delay(1200);
     const latched = (await tool(client, 'browser_tabs_list')).tabs.find(t => t.tab === opened.tab.tab);
     assert.equal(latched.pageAvailability, fault.pageAvailability); assert.equal(latched.inputReady, false);
     await save(c.output + '/observations.json', { opened, fault, latched, explicitRecovery: 'unavailable: actual authenticated shell action required' });
-    return { boundary: 'current signed host genuine renderer hang and latched private fault', recovery: 'unavailable', rendererReplacement: 'unavailable' };
+    return { boundary: 'current signed host genuine renderer hang and latched fault', recovery: 'unavailable', rendererReplacement: 'unavailable' };
   } finally { await page.close(); }
 }
