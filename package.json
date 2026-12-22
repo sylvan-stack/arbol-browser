@@ -1,6 +1,7 @@
 {
   "name": "@sylvan-stack/arbol-browser",
   "version": "1.0.0",
+  "license": "SEE LICENSE IN LICENSE",
   "private": true,
   "description": "Arbol Browser: a shared browser component of Arbol 2.",
   "repository": {
